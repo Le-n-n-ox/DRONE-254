@@ -37,6 +37,16 @@ async def index() -> Response:
     return FileResponse(path)
 
 
+@app.get("/assets/{full_path:path}")
+async def assets(full_path: str) -> Response:
+    """Serve the hashed assets of the standalone page (the 2540 server does this via its SPA handler)."""
+    root = (config.FRONTEND_DIST / "assets").resolve()
+    path = (root / full_path).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        return Response("not found", status_code=404)
+    return FileResponse(path)
+
+
 @app.get("/api/info")
 async def info() -> dict:
     return mpesa.info()
