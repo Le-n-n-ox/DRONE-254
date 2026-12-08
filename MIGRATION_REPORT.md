@@ -25,8 +25,47 @@ Legacy files are moved to `legacy/` only after the new stack passes every check.
 
 ## Decisions taken without the owner
 
-_To be filled in as phases complete._
+- `.env.txt` is read first and `.env` overrides it; empty values are skipped (matches the Node parser
+  exactly). The parser is re-implemented in `backend/app/config.py` rather than using python-dotenv.
+- Startup preload is disabled with `DRONE254_PRELOAD=0` for tests/CI; it is on by default and, with the
+  existing cache, logs `Voices ready: 60/60 clips cached` with zero upstream calls.
+- Vite dev origins (`http://127.0.0.1:5173`, `http://localhost:5173`) are allowed for `/api/*` in addition
+  to the two production origins, as the spec asks to note.
+- The static guard rejects any dot-prefixed path segment and any path containing `config`, `backend`,
+  `.venv` or `audio-cache` (substring check, like the old regex), then resolves inside `frontend/dist`.
+  Unknown paths return 404 `not found`.
+- `mpesa.stk_push()` expects an already-normalised 254 number; normalisation happens in the HTTP layer
+  (`stk_endpoint`), matching the original `handle()`/`stkPush()` split.
+- The Daraja token cache is process-wide (like the original module-level cache) and expires
+  `expires_in - 60` seconds early.
+- `frontend/dist/pay.html` is the standalone M-Pesa page; it is served at `/pay` (2540) and `/` (2541).
+  Both return 404 for that file until the frontend build exists.
+- `audio-cache/` contains 59 TTS files; the 54 non-template lines in `voiceLines.json` all match the
+  Node hash (5 extra clips are unused leftovers and were not touched).
 
 ## Check log
 
-_To be filled in after each phase._
+### Phase A — complete
+- Backup created at `C:\Users\Administrator\Desktop\DRONE 254_backup_before_migration`.
+- `git init`, `.gitignore` created before the first commit; first commit `68ddb7a`.
+- `frontend/src/voice/voiceLines.json` extracted from `index.html` (26 keys, 56 strings, 54 without
+  placeholders); all 54 resolve to existing `audio-cache/tts_*.mp3` files using the default
+  `JBFqnCBsd6RMkjVDRZzb` / `eleven_v3` hash.
+
+### Phase B — complete
+- `backend/app/config.py`, `backend/app/mpesa.py`, `backend/tests/test_config.py`,
+  `backend/tests/test_mpesa.py`, `backend/requirements.txt`, `backend/pyproject.toml`.
+- `python -m pytest -q`: 63 passed (after Phase C tests were added; the M-Pesa/config suites are green).
+- `python -m ruff check .`: all checks passed.
+- `python -m mypy app`: no issues.
+
+### Phase C — complete
+- `backend/app/elevenlabs.py`, `security.py`, `main.py`, `mpesa_server.py`, and tests
+  `test_elevenlabs.py`, `test_voice_cache.py`, `test_api.py`.
+- Cache-compatibility test passes: all 54 fixed lines exist under the Node-compatible hash.
+- Live smoke on 127.0.0.1:2540: **18/18 checks passed**, including cached SFX/TTS byte equality,
+  `audio-cache` count unchanged (65 files before and after), all secret/config/audio/backend paths 404,
+  origin 403/`null` behaviour, exact `/api/stk` 400 text, and `/pay` 404 before the frontend build.
+- Startup preload logs `Voices ready: 60/60 clips cached` with no failures (all cache hits, zero API calls).
+- A stale legacy `node.exe` was occupying 2540 and was stopped before the live test; the new uvicorn owns
+  the port during tests.
