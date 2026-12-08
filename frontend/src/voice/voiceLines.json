@@ -1,0 +1,90 @@
+{
+  "greet": [
+    "[excited] Habari yako rafiki! Mimi ni drone yako ya shamba. Niko tayari kupaa!",
+    "Mambo vipi mkulima! Drone iko tayari. Twende kazi!",
+    "[excited] Karibu sana! Leo tutalinda mimea yetu pamoja."
+  ],
+  "mode_MANUAL": [
+    "Sawa, sasa uko kwenye usukani. Niendeshe kwa uangalifu, eh!",
+    "Hali ya mkono imewashwa. Wewe ndiye rubani sasa!"
+  ],
+  "mode_AUTO": [
+    "Sawa! Nitakagua shamba lote mwenyewe. Tulia tu.",
+    "Ukaguzi wa kiotomatiki umeanza. Nitatafuta wadudu na magonjwa."
+  ],
+  "mode_AUTOMATION": [
+    "Kazi kamili! Nitakagua na kunyunyizia dawa mwenyewe.",
+    "Sawa bosi! Nitatafuta mimea yenye shida na kuitibu papo hapo."
+  ],
+  "mode_COMPARE": [
+    "[excited] Haya, tuone nani bora: mimi au trekta! Angalia kwa makini.",
+    "Mashindano yameanza! Drone dhidi ya trekta. Mimi sitaharibu hata mmea mmoja."
+  ],
+  "pest": [
+    "[excited] Aha! Nimeona wadudu hapa!",
+    "Angalia, kuna wadudu kwenye mmea huu!",
+    "Wadudu wamepatikana! Hawa hawataponea.",
+    "Eeh, wadudu tena! Nimewaona."
+  ],
+  "disease": [
+    "Mmea huu unaonekana mgonjwa.",
+    "Nimegundua ugonjwa kwenye mmea huu.",
+    "Pole mmea! Una ugonjwa, lakini tutakusaidia."
+  ],
+  "many": [
+    "[excited] Wow, kuna mimea mingi yenye shida eneo hili!",
+    "Eneo hili lina shida nyingi. Nazirekodi zote."
+  ],
+  "treated": [
+    "Tayari! Mmea umetibiwa.",
+    "Dawa imenyunyiziwa. Mmea huu sasa uko salama.",
+    "Kazi safi! Mmea mmoja zaidi umeokolewa.",
+    "Poa sana, huyo amepona!"
+  ],
+  "spray": [
+    "Nanyunyizia dawa sasa!",
+    "Pssst! Dawa inatoka!"
+  ],
+  "scanDone": "Ukaguzi umekamilika! Mimea yenye wadudu: {a}. Mimea yenye magonjwa: {b}.",
+  "allDone": "[excited] Hongera sana! Mimea yote yenye shida imetibiwa. Shamba liko salama sasa!",
+  "high": [
+    "Tuko juu sana sasa! Naona shamba lote kutoka hapa.",
+    "Nimepaa juu kabisa. Upepo ni mkali huku juu!"
+  ],
+  "low": [
+    "Kuwa makini, tuko karibu sana na mimea!",
+    "Chini sana! Nisije nikagonga mahindi."
+  ],
+  "fast": [
+    "[excited] Wooh! Tunaenda kwa kasi sana!",
+    "[laughs] Polepole rafiki, haraka haraka haina baraka!"
+  ],
+  "hover": [
+    "Nasubiri tu hapa angani. Twende wapi sasa?",
+    "Bado niko hapa juu, tayari kwa amri yako."
+  ],
+  "idle": [
+    "Hali ya hewa ni nzuri leo kwa kuruka.",
+    "Unajua? Mimi natumia umeme tu, sitoi moshi kama trekta.",
+    "Mahindi haya yanaonekana mazuri sana mwaka huu.",
+    "Mkulima wa kisasa anatumia teknolojia, kama wewe!",
+    "Kidogo kidogo hujaza kibaba. Tuendelee na kazi!",
+    "Shamba hili ni kubwa! Lakini mimi sichoki.",
+    "Betri iko sawa, na propela zinazunguka vizuri.",
+    "[laughs] Ningekuwa na mdomo, ningekula mahindi haya choma!"
+  ],
+  "joy": "Kidhibiti kimeunganishwa! Tuko tayari kuruka.",
+  "joyErr": "Samahani, sikuweza kuunganisha kidhibiti. Jaribu tena.",
+  "swarm": "[excited] Sasa tuko drone {n} angani! Kazi itaenda haraka sana.",
+  "solo": "Sasa niko peke yangu angani. Hakuna shida, nitaweza.",
+  "tractor": [
+    "Angalia trekta ile, inakanyaga mahindi!",
+    "Trekta inatoa moshi mwingi. Mimi ni safi kabisa!",
+    "Udongo unashindiliwa na magurudumu ya trekta. Pole sana.",
+    "[laughs] Trekta iko polepole sana, eh!"
+  ],
+  "tractorDone": "Trekta imemaliza, lakini angalia mimea yote iliyoharibika!",
+  "mpSent": "Ombi la malipo limetumwa! Angalia simu yako na uweke PIN ya M-Pesa.",
+  "mpPaid": "[excited] Asante sana! Malipo ya M-Pesa yamepokelewa.",
+  "mpFail": "Pole, malipo hayakukamilika. Jaribu tena, rafiki."
+}

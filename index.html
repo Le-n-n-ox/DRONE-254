@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Farm Drone Sim</title>
+<style>body{margin:0;overflow:hidden;font-family:monospace}#ui{position:fixed;top:8px;left:8px;background:#000a;color:#0f0;padding:10px;border-radius:6px}button{margin:2px;cursor:pointer}#cmp{position:fixed;bottom:0;left:0;right:0;display:none;color:#fff;font-size:14px}#cmp div{width:50%;float:left;box-sizing:border-box;padding:10px;background:#000b;border-top:3px solid #555}#log{max-height:150px;overflow:auto;font-size:11px;color:#ff0}#sub{position:fixed;left:50%;bottom:140px;transform:translateX(-50%);max-width:70%;background:#000c;color:#fff;font:18px/1.4 sans-serif;padding:10px 18px;border-radius:10px;border-left:4px solid #0f0;opacity:0;transition:opacity .3s;pointer-events:none;text-align:center}#sub b{color:#0f0}</style>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
+</head><body>
+<div id="ui">
+<button id="con">Connect Joystick (USB)</button><br>
+<button data-m="MANUAL">Manual</button><button data-m="AUTO">Auto Scan</button><button data-m="AUTOMATION">Automation (Scan+Spray)</button><button data-m="COMPARE">Drone vs Tractor</button><br>Drones: <input id="nd" type="number" min="1" max="50" value="1" style="width:50px"> <button id="mute">Sound: ON</button> <button id="vbtn">Sauti (Voice): ON</button>
+<div id="mp" style="margin:6px 0;padding:8px;background:#1b7a2c;border-radius:6px;color:#fff;font-size:13px"><b>📱 M-PESA PROMPT</b><br>
+<input id="mpPhone" type="tel" placeholder="0712345678" style="width:120px;font-size:14px;padding:3px"> <button id="mpBtn" style="font-weight:bold">Send Prompt</button>
+<div id="mpMsg" style="margin-top:4px;color:#ffe680"></div></div>
+<div id="st"></div><div id="cmp"></div><div id="log"></div>
+<small>Keys: WASD move, Q/E alt, Left/Right arrows yaw, SPACE / joystick button = spray (Manual), M cycle mode</small>
+</div>
+<div id="sub"></div>
+<script type="module">
+import * as THREE from 'three';import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
+const S=new THREE.Scene();S.background=new THREE.Color(0x87ceeb);
+const C=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,.1,1000);
+const R=new THREE.WebGLRenderer({antialias:true});R.setSize(innerWidth,innerHeight);document.body.appendChild(R.domElement);
+S.add(new THREE.HemisphereLight(0xffffff,0x446622,.9));const sun=new THREE.DirectionalLight(0xfff2cc,1.2);sun.position.set(30,50,20);S.add(sun);S.fog=new THREE.Fog(0x87ceeb,80,250);
+// Field: grass around, soil, ridged rows, corn plants
+const F=60;S.add(new THREE.Mesh(new THREE.PlaneGeometry(600,600),new THREE.MeshLambertMaterial({color:0x4f8a2f})).rotateX(-Math.PI/2).translateZ(-.02));
+S.add(new THREE.Mesh(new THREE.PlaneGeometry(F*2,F*2),new THREE.MeshLambertMaterial({color:0x6b4a2b})).rotateX(-Math.PI/2));
+const ridgeM=new THREE.MeshLambertMaterial({color:0x5a3c22});
+for(let z=-F+5;z<F-5;z+=3){const rg=new THREE.Mesh(new THREE.BoxGeometry(F*2-6,.15,.8),ridgeM);rg.position.set(0,.07,z);S.add(rg);}
+const parts=[new THREE.CylinderGeometry(.03,.05,1.9,5).translate(0,.95,0),new THREE.ConeGeometry(.07,.35,4).translate(0,2.05,0)];
+for(let i=0;i<7;i++)parts.push(new THREE.SphereGeometry(.5,6,4).scale(.1,.015,1).translate(0,0,.5).rotateX(-.5-i*.05).rotateY(i*2.4).translate(0,.25+i*.22,0));
+const cg=mergeGeometries(parts);
+const mats={ok:new THREE.MeshLambertMaterial({color:0x3fa535,side:2}),pest:new THREE.MeshLambertMaterial({color:0xd4c21a,side:2}),disease:new THREE.MeshLambertMaterial({color:0x7a3b12,side:2}),done:new THREE.MeshLambertMaterial({color:0x00ffaa,side:2})};
+const plants=[];
+for(let x=-F+5;x<F-5;x+=2)for(let z=-F+5;z<F-5;z+=3){
+ const r=Math.random(),t=r<.04?'pest':r<.07?'disease':'ok';
+ const m=new THREE.Mesh(cg,mats.ok);m.position.set(x+Math.random()*.4,.1,z);m.rotation.y=Math.random()*6.3;m.scale.setScalar(.8+Math.random()*.4);m.userData={t,found:false,treated:false};S.add(m);plants.push(m);}
+// Drone
+const D=new THREE.Group(),SM=c=>new THREE.MeshStandardMaterial({color:c,metalness:.3,roughness:.5}),bm=SM(0x222222),wm=SM(0xf2f2f2),om=SM(0xff6a00);
+const add=(g,m,x=0,y=0,z=0)=>{const o=new THREE.Mesh(g,m);o.position.set(x,y,z);D.add(o);return o};
+add(new THREE.SphereGeometry(.7,20,14).scale(1,.4,1.3),wm);
+add(new THREE.CylinderGeometry(.35,.3,.6,14),om,0,-.4,0);
+add(new THREE.SphereGeometry(.14,10,8),bm,0,-.15,-.9);
+for(const s of[-1,1]){add(new THREE.CylinderGeometry(.04,.04,1.8,6).rotateX(Math.PI/2),bm,s*.5,-.85,0);add(new THREE.CylinderGeometry(.03,.03,.6,6),bm,s*.5,-.55,0);}
+const props=[];for(const[a,b]of[[1,1],[1,-1],[-1,1],[-1,-1]]){
+ add(new THREE.CylinderGeometry(.05,.05,1.6,6).rotateZ(Math.PI/2),bm,a*.55,0,b*.55).rotation.y=Math.atan2(-b,a);
+ add(new THREE.CylinderGeometry(.12,.12,.2,10),bm,a,.08,b);
+ add(new THREE.SphereGeometry(.05,6,6),new THREE.MeshBasicMaterial({color:b<0?0x00ff00:0xff0000}),a,-.05,b);
+ const p=new THREE.Group();p.add(new THREE.Mesh(new THREE.BoxGeometry(1.1,.02,.1),bm),new THREE.Mesh(new THREE.BoxGeometry(.1,.02,1.1),bm));p.position.set(a,.2,b);D.add(p);props.push(p);}
+const beam=new THREE.Mesh(new THREE.ConeGeometry(4,1,24,1,true),new THREE.MeshBasicMaterial({color:0x00ff00,transparent:true,opacity:.15,side:2}));D.add(beam);
+const spray=new THREE.Mesh(new THREE.ConeGeometry(1,1,12,1,true),new THREE.MeshBasicMaterial({color:0x66ccff,transparent:true,opacity:.5}));spray.visible=false;D.add(spray);
+D.position.set(-F+5,8,-F+5);S.add(D);
+// State
+let mode='MANUAL',yaw=0,inp={x:0,y:0,z:0,r:0},keys={},wps=[],wi=0,target=null,sprayT=0;
+const log=t=>{const l=document.getElementById('log');l.innerHTML=t+'<br>'+l.innerHTML};
+function setMode(m,quiet){mode=m;wi=0;target=null;if(!quiet){say('mode_'+m,{p:2,cd:2});oneShot('mode',.5);}
+ plants.forEach(p=>p.userData.claim=false);const n=hs.length+1,rows=[];
+ {let row=0;for(let z=-F+5;z<=F-5;z+=7,row++){const xs=[-F+5,F-5];if(row%2)xs.reverse();rows.push(xs.map(x=>new THREE.Vector3(x,8,z)));}}
+ if(m!=='MANUAL')wps=rows.filter((r,i)=>i%n==0).flat(); // swarm: rows split between drones
+ hs.forEach((h,k)=>{h.wps=m==='MANUAL'?[]:rows.filter((r,i)=>i%n==k+1).flat();h.wi=0;h.target=null;h.st=0;});
+ document.getElementById('cmp').style.display=m==='COMPARE'?'block':'none';
+ if(m==='COMPARE'&&typeof T!=='undefined'&&twi>=twps.length){twi=0;T.position.copy(twps[0]);}
+ log('Mode: '+m);}
+document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{setMode(b.dataset.m);b.blur()});
+onkeydown=e=>{if(e.target.tagName==='INPUT')return;keys[e.key.toLowerCase()]=1;if(e.key=='m')setMode(['MANUAL','AUTO','AUTOMATION'][(['MANUAL','AUTO','AUTOMATION'].indexOf(mode)+1)%3]);};
+onkeyup=e=>keys[e.key.toLowerCase()]=0;
+// Web Serial joystick: Arduino sends "x,y,btn" or "x,y,z,btn" (0-1023, btn 0=pressed)
+let lastBtn=1;
+document.getElementById('con').onclick=async()=>{
+ try{const p=await navigator.serial.requestPort();await p.open({baudRate:115200});log('Joystick connected');say('joy',{p:2});
+ const rd=p.readable.pipeThrough(new TextDecoderStream()).getReader();let buf='';
+ while(true){const{value,done}=await rd.read();if(done)break;buf+=value;let i;
+  while((i=buf.indexOf('\n'))>=0){const v=buf.slice(0,i).trim().split(',').map(Number);buf=buf.slice(i+1);
+   if(v.length<3||v.some(isNaN))continue;const n=a=>Math.abs((a-512)/512)<.1?0:(a-512)/512;
+   inp.x=n(v[0]);inp.y=-n(v[1]);inp.z=v.length>3?-n(v[2]):0;const b=v[v.length-1];
+   inp.spray=b==0;}}}catch(e){log('Serial error: '+e.message+' (use Chrome/Edge)');say('joyErr',{p:2});}};
+// Loop
+const clk=new THREE.Clock(),tmp=new THREE.Vector3();
+function scan(P=D.position){const r=P.y*.5;for(const p of plants){const u=p.userData;
+ if(!u.found&&u.t!=='ok'&&Math.hypot(p.position.x-P.x,p.position.z-P.z)<r){u.found=true;p.material=mats[u.t];
+  log(`${u.t.toUpperCase()} at (${p.position.x.toFixed(0)},${p.position.z.toFixed(0)})`);onFound(u.t);}}}
+// ===== COMPARE MODE: tractor on an identical second field (x offset OX) =====
+const OX=150,tplants=[],sqM=new THREE.MeshLambertMaterial({color:0x6b5a2a,side:2});
+S.add(new THREE.Mesh(new THREE.PlaneGeometry(F*2,F*2),new THREE.MeshLambertMaterial({color:0x6b4a2b})).rotateX(-Math.PI/2).translateX(OX));
+for(let z=-F+5;z<F-5;z+=3){const rg=new THREE.Mesh(new THREE.BoxGeometry(F*2-6,.15,.8),ridgeM);rg.position.set(OX,.07,z);S.add(rg);}
+for(let x=-F+5;x<F-5;x+=2)for(let z=-F+5;z<F-5;z+=3){const m=new THREE.Mesh(cg,mats.ok);m.position.set(OX+x+Math.random()*.4,.1,z);m.rotation.y=Math.random()*6.3;m.scale.setScalar(.8+Math.random()*.4);m.userData={sq:false};S.add(m);tplants.push(m);}
+const T=new THREE.Group(),TM=c=>new THREE.MeshLambertMaterial({color:c});
+const tadd=(g,m,x,y,z)=>{const o=new THREE.Mesh(g,m);o.position.set(x,y,z);T.add(o);return o};
+tadd(new THREE.BoxGeometry(3.2,1.2,1.6),TM(0x2e7d32),.3,1.4,0);tadd(new THREE.BoxGeometry(1.4,1.6,1.6),TM(0x1b5e20),-.8,2.8,0);
+tadd(new THREE.CylinderGeometry(.08,.08,1.2,8),TM(0x222222),1.2,2.5,.5);tadd(new THREE.BoxGeometry(.2,.1,12),TM(0x999999),-2.2,1.2,0);
+const wheels=[];for(const[x,r]of[[-.9,.9],[1.3,.55]])for(const z of[-1.5,1.5]){tadd(new THREE.CylinderGeometry(r,r,.6,16).rotateX(Math.PI/2),TM(0x111111),x,r,z);wheels.push(new THREE.Vector3(x,0,z));}
+S.add(T);const C2=new THREE.PerspectiveCamera(60,1,.1,1000);
+const twps=[];{let row=0;for(let z=-F+6;z<=F-6;z+=12,row++){const xs=[OX-F+3,OX+F-3];if(row%2)xs.reverse();xs.forEach(x=>twps.push(new THREE.Vector3(x,0,z)));}}
+let twi=0,tHead=0,tCO2=0,tSq=0,tTime=0,dTime=0;T.position.copy(twps[0]);
+// exhaust smoke particles
+const N2=1500,sg=new THREE.BufferGeometry(),sp2=new Float32Array(N2*3).fill(-99),sv=new Float32Array(N2*3);let si=0;
+sg.setAttribute('position',new THREE.BufferAttribute(sp2,3));
+const smoke=new THREE.Points(sg,new THREE.PointsMaterial({color:0x3a3a3a,size:1.3,transparent:true,opacity:.35,depthWrite:false}));smoke.frustumCulled=false;S.add(smoke);
+const twv=new THREE.Vector3();
+function tractorTick(dt){
+ if(twi<twps.length){tmp.subVectors(twps[twi],T.position);tmp.y=0;const d=tmp.length();
+  if(d<.5)twi++;else{let a=Math.atan2(-tmp.z,tmp.x)-tHead;a=Math.atan2(Math.sin(a),Math.cos(a));tHead+=a*ease(4,dt);
+   const sp=Math.abs(a)>.3?2:5;T.position.x+=Math.cos(tHead)*sp*dt;T.position.z-=Math.sin(tHead)*sp*dt;}
+  T.rotation.y=tHead;T.updateMatrixWorld();tTime+=dt;tCO2+=0.011*dt; // ~15 L/h diesel * 2.68 kg CO2/L
+  for(const w of wheels){T.localToWorld(twv.copy(w));for(const p of tplants)if(!p.userData.sq&&Math.abs(p.position.x-twv.x)<.9&&Math.abs(p.position.z-twv.z)<.7){p.userData.sq=true;p.material=sqM;p.scale.y=.12;p.rotation.z=1.2;tSq++;}}
+  T.localToWorld(twv.set(1.2,3.1,.5));for(let k=0;k<3;k++){const i=si*3;si=(si+1)%N2;sp2[i]=twv.x;sp2[i+1]=twv.y;sp2[i+2]=twv.z;const sd=1.5+Math.random();sv[i]=Math.sin(tHead)*sd+(Math.random()-.5)*.4;sv[i+1]=1.2+Math.random();sv[i+2]=Math.cos(tHead)*sd+(Math.random()-.5)*.4;}}
+ for(let i=0;i<N2*3;i+=3){if(sp2[i+1]<-50)continue;sp2[i]+=sv[i]*dt;sp2[i+1]+=sv[i+1]*dt;sp2[i+2]+=sv[i+2]*dt;if(sp2[i+1]>18)sp2[i+1]=-99;}sg.attributes.position.needsUpdate=true;
+ twv.set(-Math.cos(tHead)*10-Math.sin(tHead)*10,12,Math.sin(tHead)*10-Math.cos(tHead)*10).add(T.position);C2.position.lerp(twv,ease(3,dt));C2.lookAt(T.position);
+ const ds=plants.filter(p=>p.userData.treated).length;
+ document.getElementById('cmp').innerHTML=`<div><b style="color:#0ff">DRONE x${hs.length+1}</b><br>Crops squashed: <b style="color:#0f0">0</b><br>CO2 emitted: <b style="color:#0f0">0.00 kg</b> (electric)<br>Spraying: targeted only (${ds} plants)<br>Soil compaction: none</div>
+ <div><b style="color:#fa0">TRACTOR</b><br>Crops squashed: <b style="color:#f44">${tSq}</b><br>CO2 emitted: <b style="color:#f44">${tCO2.toFixed(2)} kg</b> (diesel)<br>Spraying: blanket, whole field<br>Soil compaction: heavy (wheel tracks)${twi>=twps.length?'<br><b>FINISHED</b>':''}</div>`;}
+// Smooth physics: velocity eases toward desired velocity, tilt follows acceleration
+const vel=new THREE.Vector3(),dv=new THREE.Vector3(),camT=new THREE.Vector3();let yawV=0;D.rotation.order='YXZ';
+const ease=(k,dt)=>1-Math.exp(-k*dt);
+function goTo(t,dt,sp=28){tmp.subVectors(t,D.position);const d=tmp.length();
+ dv.copy(tmp).normalize().multiplyScalar(Math.min(sp,d*1.2));
+ if(Math.hypot(tmp.x,tmp.z)>1.5){let a=Math.atan2(-tmp.x,-tmp.z)-yaw;a=Math.atan2(Math.sin(a),Math.cos(a));yaw+=a*ease(3,dt);}return d;}
+// Spray droplets (particles with gravity + drag) from 4 nozzles
+const N=15000,pg=new THREE.BufferGeometry(),pp=new Float32Array(N*3).fill(-99),pv=new Float32Array(N*3);let pi=0;
+pg.setAttribute('position',new THREE.BufferAttribute(pp,3));
+const pts=new THREE.Points(pg,new THREE.PointsMaterial({color:0xd8f0ff,size:.12,transparent:true,opacity:.55,depthWrite:false}));pts.frustumCulled=false;S.add(pts);
+const noz=[[1,1],[1,-1],[-1,1],[-1,-1]].map(([a,b])=>new THREE.Vector3(a*.9,-.15,b*.9));
+function emit(G=D,V=vel){G.updateMatrixWorld();for(const n of noz){const w=G.localToWorld(n.clone());for(let k=0;k<14;k++){const i=pi*3;pi=(pi+1)%N;
+ pp[i]=w.x;pp[i+1]=w.y;pp[i+2]=w.z;pv[i]=V.x+(Math.random()-.5)*2.5;pv[i+1]=-4-Math.random()*3;pv[i+2]=V.z+(Math.random()-.5)*2.5;}}}
+// ===== SWARM: extra drones (clones) that split rows + targets with the main drone =====
+const hs=[],tmp2=new THREE.Vector3();
+function setCount(n){n=Math.max(1,Math.min(50,n|0||1));
+ while(hs.length>n-1)S.remove(hs.pop().g);
+ while(hs.length<n-1){const g=D.clone();g.position.copy(D.position).add(new THREE.Vector3((hs.length+1)*3,0,0));S.add(g);
+  hs.push({g,vel:new THREE.Vector3(),dv:new THREE.Vector3(),yaw:0,wps:[],wi:0,target:null,st:0,pr:g.children.filter(c=>c.isGroup),beam:g.children[D.children.indexOf(beam)]});}
+ setMode(mode,true);log(n+' drone(s) active');n>1?say('swarm',{p:2,cd:3,vars:{n:swNum(n)}}):say('solo',{p:2,cd:3});}
+document.getElementById('nd').onchange=e=>setCount(+e.target.value);
+function helperTick(h,dt){let sp=false;const P=h.g.position;h.dv.set(0,0,0);
+ const go=t=>{tmp.subVectors(t,P);const d=tmp.length();h.dv.copy(tmp).normalize().multiplyScalar(Math.min(28,d*1.2));
+  if(Math.hypot(tmp.x,tmp.z)>1.5){let a=Math.atan2(-tmp.x,-tmp.z)-h.yaw;a=Math.atan2(Math.sin(a),Math.cos(a));h.yaw+=a*ease(3,dt);}return d;};
+ if((mode==='AUTOMATION'||mode==='COMPARE')&&!h.target){let b=1e9;for(const p of plants){const u=p.userData;if(u.found&&!u.treated&&!u.claim){const d=p.position.distanceToSquared(P);if(d<b){b=d;h.target=p;}}}if(h.target)h.target.userData.claim=true;}
+ if(h.target){if(go(tmp2.copy(h.target.position).setY(3))<.8){sp=true;h.st+=dt;if(h.st>.8){h.target.userData.treated=true;h.target.material=mats.done;log('Treated plant (swarm)');onTreated();h.target=null;h.st=0;}}}
+ else if(h.wi<h.wps.length){if(go(h.wps[h.wi])<1.2)h.wi++;}
+ h.vel.lerp(h.dv,ease(4,dt));P.addScaledVector(h.vel,dt);P.y=Math.max(1,Math.min(30,P.y));
+ const lf=-Math.sin(h.yaw)*h.vel.x-Math.cos(h.yaw)*h.vel.z,ls=Math.cos(h.yaw)*h.vel.x-Math.sin(h.yaw)*h.vel.z,k=ease(5,dt);
+ h.g.rotation.x+=(-lf*.012-h.g.rotation.x)*k;h.g.rotation.z+=(-ls*.012-h.g.rotation.z)*k;h.g.rotation.y=h.yaw;
+ h.pr.forEach(p=>p.rotation.y+=1);h.beam.position.y=-P.y/2;h.beam.scale.set(P.y*.125,P.y,P.y*.125);
+ scan(P);if(sp)emit(h.g,h.vel);return sp;}
+// ===== SOUND (Web Audio, starts on first click/key) =====
+let AC=null,snd={},muted=false;
+function initAudio(){if(AC)return;AC=new AudioContext();const M=AC.createGain();M.gain.value=.5;M.connect(AC.destination);snd.M=M;
+ snd.vg=AC.createGain();snd.vg.gain.value=1.4;snd.vg.connect(AC.destination);
+ fetch(API+'/api/status').then(r=>r.json()).then(j=>{eleven=j.eleven;if(!eleven)log('No ElevenLabs key found by server - using browser voice');})
+  .catch(()=>log('Tip: run start.bat for the ElevenLabs Kiswahili voice + sounds'))
+  .finally(()=>{say('greet',{p:3});if(eleven)loadSfx();});
+ const lp=AC.createBiquadFilter();lp.type='lowpass';lp.frequency.value=1400;snd.bz=AC.createGain();snd.bz.gain.value=0;lp.connect(snd.bz);snd.bz.connect(M);
+ snd.f=[170,173.5,340];snd.osc=snd.f.map(f=>{const o=AC.createOscillator();o.type='sawtooth';o.frequency.value=f;o.connect(lp);o.start();return o});
+ const nb=AC.createBuffer(1,AC.sampleRate*2,AC.sampleRate),d=nb.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+ const ns=AC.createBufferSource();ns.buffer=nb;ns.loop=true;const hp=AC.createBiquadFilter();hp.type='highpass';hp.frequency.value=2500;snd.sp=AC.createGain();snd.sp.gain.value=0;ns.connect(hp);hp.connect(snd.sp);snd.sp.connect(M);ns.start();
+ const to=AC.createOscillator();to.type='sawtooth';to.frequency.value=42;const tl=AC.createBiquadFilter();tl.type='lowpass';tl.frequency.value=280;
+ const amp=AC.createGain();amp.gain.value=.5;const lfo=AC.createOscillator();lfo.frequency.value=11;const lg=AC.createGain();lg.gain.value=.4;lfo.connect(lg);lg.connect(amp.gain);lfo.start();
+ snd.tr=AC.createGain();snd.tr.gain.value=0;to.connect(tl);tl.connect(amp);amp.connect(snd.tr);snd.tr.connect(M);to.start();}
+addEventListener('pointerdown',initAudio);addEventListener('keydown',initAudio);
+document.getElementById('mute').onclick=e=>{muted=!muted;e.target.textContent='Sound: '+(muted?'OFF':'ON');e.target.blur();};
+function audioTick(speed,spr){if(!AC)return;const t=AC.currentTime,m=(muted?0:1)*(V.busy?.45:1); // duck engines while drone talks
+ const hum=Math.min(.4,.12+.04*Math.log2(hs.length+1)),sprV=spr?.25:0,trV=mode==='COMPARE'&&twi<twps.length?.35:0;
+ snd.osc.forEach((o,i)=>o.frequency.setTargetAtTime(snd.f[i]*(1+speed/45),t,.1));
+ // ElevenLabs loops replace the synth layers once they've loaded
+ snd.bz.gain.setTargetAtTime(snd.Lhum?0:m*hum,t,.1);
+ snd.sp.gain.setTargetAtTime(snd.Lspray?0:m*sprV,t,.05);
+ snd.tr.gain.setTargetAtTime(snd.Ltractor?0:m*trV,t,.2);
+ if(snd.Lhum){snd.Lhum.g.gain.setTargetAtTime(m*hum*2.6,t,.1);snd.Lhum.s.playbackRate.setTargetAtTime(1+speed/70,t,.1);}
+ if(snd.Lspray)snd.Lspray.g.gain.setTargetAtTime(m*sprV*3,t,.05);
+ if(snd.Ltractor)snd.Ltractor.g.gain.setTargetAtTime(m*trV*2.5,t,.2);}
+// ===== ElevenLabs SOUND EFFECTS (generated once by server.js, cached in audio-cache/) =====
+const API=location.protocol==='file:'?'http://127.0.0.1:2540':'',SFXB={},lastShot={};let eleven=false;
+async function loadSfx(){for(const n of['hum','spray','ping','chime','mode','tractor'])try{
+ const r=await fetch(API+'/api/sfx?name='+n);if(!r.ok)throw new Error(await r.text());SFXB[n]=await AC.decodeAudioData(await r.arrayBuffer());
+ if(['hum','spray','tractor'].includes(n)){const s=AC.createBufferSource();s.buffer=SFXB[n];s.loop=true;const g=AC.createGain();g.gain.value=0;s.connect(g);g.connect(snd.M);s.start();snd['L'+n]={s,g};}
+ }catch(e){log('SFX '+n+' failed: '+String(e.message).slice(0,80));}}
+function oneShot(n,vol=.6){if(!AC||muted)return;const t=AC.currentTime;if(lastShot[n]>t-.25)return;lastShot[n]=t;
+ const g=AC.createGain();g.gain.value=vol;g.connect(snd.M);
+ if(SFXB[n]){const s=AC.createBufferSource();s.buffer=SFXB[n];s.connect(g);s.start();return;}
+ const o=AC.createOscillator();o.type='sine';o.frequency.value={ping:1320,chime:880,mode:600}[n]||700;if(n==='chime')o.frequency.setValueAtTime(1320,t+.1);
+ g.gain.setValueAtTime(vol*.4,t);g.gain.exponentialRampToValueAtTime(.001,t+.25);o.connect(g);o.start();o.stop(t+.3);}
+// ===== VOICE: chatty drone in Kiswahili (ElevenLabs eleven_v3; browser speech as fallback) =====
+const SW={
+ greet:['[excited] Habari yako rafiki! Mimi ni drone yako ya shamba. Niko tayari kupaa!','Mambo vipi mkulima! Drone iko tayari. Twende kazi!','[excited] Karibu sana! Leo tutalinda mimea yetu pamoja.'],
+ mode_MANUAL:['Sawa, sasa uko kwenye usukani. Niendeshe kwa uangalifu, eh!','Hali ya mkono imewashwa. Wewe ndiye rubani sasa!'],
+ mode_AUTO:['Sawa! Nitakagua shamba lote mwenyewe. Tulia tu.','Ukaguzi wa kiotomatiki umeanza. Nitatafuta wadudu na magonjwa.'],
+ mode_AUTOMATION:['Kazi kamili! Nitakagua na kunyunyizia dawa mwenyewe.','Sawa bosi! Nitatafuta mimea yenye shida na kuitibu papo hapo.'],
+ mode_COMPARE:['[excited] Haya, tuone nani bora: mimi au trekta! Angalia kwa makini.','Mashindano yameanza! Drone dhidi ya trekta. Mimi sitaharibu hata mmea mmoja.'],
+ pest:['[excited] Aha! Nimeona wadudu hapa!','Angalia, kuna wadudu kwenye mmea huu!','Wadudu wamepatikana! Hawa hawataponea.','Eeh, wadudu tena! Nimewaona.'],
+ disease:['Mmea huu unaonekana mgonjwa.','Nimegundua ugonjwa kwenye mmea huu.','Pole mmea! Una ugonjwa, lakini tutakusaidia.'],
+ many:['[excited] Wow, kuna mimea mingi yenye shida eneo hili!','Eneo hili lina shida nyingi. Nazirekodi zote.'],
+ treated:['Tayari! Mmea umetibiwa.','Dawa imenyunyiziwa. Mmea huu sasa uko salama.','Kazi safi! Mmea mmoja zaidi umeokolewa.','Poa sana, huyo amepona!'],
+ spray:['Nanyunyizia dawa sasa!','Pssst! Dawa inatoka!'],
+ scanDone:'Ukaguzi umekamilika! Mimea yenye wadudu: {a}. Mimea yenye magonjwa: {b}.',
+ allDone:'[excited] Hongera sana! Mimea yote yenye shida imetibiwa. Shamba liko salama sasa!',
+ high:['Tuko juu sana sasa! Naona shamba lote kutoka hapa.','Nimepaa juu kabisa. Upepo ni mkali huku juu!'],
+ low:['Kuwa makini, tuko karibu sana na mimea!','Chini sana! Nisije nikagonga mahindi.'],
+ fast:['[excited] Wooh! Tunaenda kwa kasi sana!','[laughs] Polepole rafiki, haraka haraka haina baraka!'],
+ hover:['Nasubiri tu hapa angani. Twende wapi sasa?','Bado niko hapa juu, tayari kwa amri yako.'],
+ idle:['Hali ya hewa ni nzuri leo kwa kuruka.','Unajua? Mimi natumia umeme tu, sitoi moshi kama trekta.','Mahindi haya yanaonekana mazuri sana mwaka huu.','Mkulima wa kisasa anatumia teknolojia, kama wewe!','Kidogo kidogo hujaza kibaba. Tuendelee na kazi!','Shamba hili ni kubwa! Lakini mimi sichoki.','Betri iko sawa, na propela zinazunguka vizuri.','[laughs] Ningekuwa na mdomo, ningekula mahindi haya choma!'],
+ joy:'Kidhibiti kimeunganishwa! Tuko tayari kuruka.',
+ joyErr:'Samahani, sikuweza kuunganisha kidhibiti. Jaribu tena.',
+ swarm:'[excited] Sasa tuko drone {n} angani! Kazi itaenda haraka sana.',
+ solo:'Sasa niko peke yangu angani. Hakuna shida, nitaweza.',
+ tractor:['Angalia trekta ile, inakanyaga mahindi!','Trekta inatoa moshi mwingi. Mimi ni safi kabisa!','Udongo unashindiliwa na magurudumu ya trekta. Pole sana.','[laughs] Trekta iko polepole sana, eh!'],
+ tractorDone:'Trekta imemaliza, lakini angalia mimea yote iliyoharibika!',
+ mpSent:'Ombi la malipo limetumwa! Angalia simu yako na uweke PIN ya M-Pesa.',
+ mpPaid:'[excited] Asante sana! Malipo ya M-Pesa yamepokelewa.',
+ mpFail:'Pole, malipo hayakukamilika. Jaribu tena, rafiki.'};
+// ===== M-PESA STK PUSH (server.js -> mpesa-prompt/mpesa.js) =====
+{const msg=t=>document.getElementById('mpMsg').textContent=t,btn=document.getElementById('mpBtn'),ph=document.getElementById('mpPhone');
+ fetch(API+'/api/info').then(r=>r.json()).then(i=>msg(`KSh ${i.amount}`+(i.env==='sandbox'?' (sandbox test)':''))).catch(()=>msg('Open via start.bat to use M-Pesa'));
+ const send=async()=>{btn.disabled=true;ph.blur();msg('Sending prompt...');
+  try{const r=await(await fetch(API+'/api/stk',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({phone:ph.value})})).json();
+   if(!r.ok)throw new Error(r.error);msg('Prompt sent to '+r.phone+' - enter PIN on phone');say('mpSent',{p:3,cd:0});
+   for(let i=0;i<36;i++){await new Promise(s=>setTimeout(s,5000));const c=await(await fetch(API+'/api/check?id='+encodeURIComponent(r.id))).json();
+    if(c.state==='paid'){msg('✅ Payment received!');say('mpPaid',{p:3,cd:0});break;}
+    if(c.state==='failed'){msg('❌ Not paid: '+(c.desc||'cancelled'));say('mpFail',{p:3,cd:0});break;}
+    if(i===35)msg('No answer from phone. Try again.');}
+  }catch(e){msg('❌ '+(e.message==='Failed to fetch'?'Server not running - open with start.bat':e.message));}
+  btn.disabled=false;};
+ btn.onclick=send;ph.onkeydown=e=>{if(e.key==='Enter')send();};}
+const swNum=n=>{const o=['sifuri','moja','mbili','tatu','nne','tano','sita','saba','nane','tisa'],t=['','kumi','ishirini','thelathini','arobaini','hamsini','sitini','sabini','themanini','tisini'];
+ if(n<10)return o[n];if(n<100)return t[n/10|0]+(n%10?' na '+o[n%10]:'');if(n<1000)return 'mia '+o[n/100|0]+(n%100?' na '+swNum(n%100):'');return String(n);};
+const V={q:[],busy:false,cool:{},last:{},quiet:0,src:null,buf:new Map(),found:[]},now=()=>performance.now()/1000,strip=t=>t.replace(/\[[^\]]*\]\s*/g,'');
+let voiceOn=true,wasSpray=false,hoverT=0,allDone=false;
+function say(key,o={}){if(!AC||!voiceOn||!SW[key])return;const t=now();if(V.cool[key]>t)return;V.cool[key]=t+(o.cd??6);
+ const L=[].concat(SW[key]);let i=Math.random()*L.length|0;if(L.length>1&&i===V.last[key])i=(i+1)%L.length;V.last[key]=i;
+ const text=L[i].replace(/\{(\w+)\}/g,(_,k)=>o.vars?.[k]??'');
+ V.q.push({text,p:o.p??1,t});V.q.sort((a,b)=>b.p-a.p);if(V.q.length>3)V.q.length=3;pump();}
+function getVoice(text){if(!V.buf.has(text)){const pr=fetch(API+'/api/tts?text='+encodeURIComponent(text)).then(async r=>{if(!r.ok)throw new Error(await r.text());return r.arrayBuffer()}).then(b=>AC.decodeAudioData(b));
+ V.buf.set(text,pr);pr.catch(()=>V.buf.delete(text));}return V.buf.get(text);}
+function browserSay(text){return new Promise(res=>{if(!('speechSynthesis' in window))return setTimeout(res,2500);
+ const u=new SpeechSynthesisUtterance(text),v=speechSynthesis.getVoices().find(v=>/^sw/i.test(v.lang));u.lang='sw-KE';if(v)u.voice=v;
+ u.onend=u.onerror=res;speechSynthesis.speak(u);setTimeout(res,12000);});}
+const subEl=document.getElementById('sub');
+async function pump(){if(V.busy||!V.q.length)return;const it=V.q.shift();if(now()-it.t>(it.p>=3?25:9))return pump(); // drop stale lines
+ V.busy=true;
+ try{if(!eleven)throw 'nokey';const b=await getVoice(it.text);if(!voiceOn)throw 'off';
+  subEl.innerHTML='<b>DRONE:</b> '+strip(it.text);subEl.style.opacity=1;
+  await new Promise(res=>{const s=AC.createBufferSource();s.buffer=b;s.connect(snd.vg);s.onended=res;V.src=s;s.start();});}
+ catch(e){if(e!=='off'){if(e!=='nokey'&&!V.warned){V.warned=1;log('Voice error: '+String(e.message||e).slice(0,120)+' (using browser voice)');}
+  subEl.innerHTML='<b>DRONE:</b> '+strip(it.text);subEl.style.opacity=1;if(voiceOn)await browserSay(strip(it.text));}}
+ V.src=null;V.busy=false;V.quiet=0;subEl.style.opacity=0;setTimeout(pump,350);}
+document.getElementById('vbtn').onclick=e=>{voiceOn=!voiceOn;e.target.textContent='Sauti (Voice): '+(voiceOn?'ON':'OFF');e.target.blur();
+ if(!voiceOn){V.q.length=0;try{V.src?.stop()}catch{}if('speechSynthesis' in window)speechSynthesis.cancel();}else{initAudio();say('greet',{p:3,cd:0});}};
+function onFound(t){oneShot('ping',.5);const n=now();V.found=V.found.filter(x=>x>n-3);V.found.push(n);
+ V.found.length>2?say('many',{cd:15}):say(t,{cd:4});}
+function onTreated(){oneShot('chime',.45);if(Math.random()<.5)say('treated',{cd:5});
+ if(!allDone&&plants.every(p=>p.userData.t==='ok'||p.userData.treated)){allDone=true;say('allDone',{p:3,cd:0});}}
+function chatterTick(dt,speed){if(!AC)return;V.quiet+=dt;const y=D.position.y;
+ if(y>24)say('high',{cd:40});else if(y<2.2&&mode==='MANUAL')say('low',{cd:30});
+ if(speed>22)say('fast',{cd:35});
+ if(mode==='MANUAL'&&speed<.3){if((hoverT+=dt)>20){hoverT=0;say('hover',{cd:40,p:0});}}else hoverT=0;
+ if(mode==='COMPARE'){if(twi<twps.length){if(tTime>4)say('tractor',{cd:16});}else say('tractorDone',{cd:600,p:2});}
+ if(V.quiet>25&&!V.busy&&!V.q.length){V.quiet=0;say('idle',{cd:0,p:0});}}
+function updP(dt){for(let i=0;i<N*3;i+=3){if(pp[i+1]<-50)continue;pv[i+1]-=9.8*dt;pv[i]*=.97;pv[i+2]*=.97;
+ pp[i]+=pv[i]*dt;pp[i+1]+=pv[i+1]*dt;pp[i+2]+=pv[i+2]*dt;if(pp[i+1]<.05)pp[i+1]=-99;}pg.attributes.position.needsUpdate=true;}
+function treat(r,msg){for(const p of plants){const u=p.userData;if(u.t!=='ok'&&!u.treated&&Math.hypot(p.position.x-D.position.x,p.position.z-D.position.z)<r){u.found=u.treated=true;p.material=mats.done;log(msg);onTreated();}}}
+function loop(){requestAnimationFrame(loop);const dt=Math.min(clk.getDelta(),.05);
+ props.forEach(p=>p.rotation.y+=1);let spraying=false;dv.set(0,0,0);
+ if(mode==='MANUAL'){
+  const f=(keys.w?1:0)-(keys.s?1:0)+inp.y,s=(keys.d?1:0)-(keys.a?1:0)+inp.x,u=(keys.e?1:0)-(keys.q?1:0)+inp.z;
+  yawV+=(((keys.arrowleft?1:0)-(keys.arrowright?1:0))*2-yawV)*ease(4,dt);yaw+=yawV*dt;
+  dv.set((-Math.sin(yaw)*f+Math.cos(yaw)*s)*30,u*12,(-Math.cos(yaw)*f-Math.sin(yaw)*s)*30);
+  if(keys[' ']||inp.spray){spraying=true;if(!wasSpray)say('spray',{cd:12});treat(1.8,'Manually treated plant');}
+ }else{
+  if((mode==='AUTOMATION'||mode==='COMPARE')&&!target){target=plants.find(p=>p.userData.found&&!p.userData.treated&&!p.userData.claim);if(target)target.userData.claim=true;}
+  if(target){if(goTo(target.position.clone().setY(3),dt)<.8){spraying=true;sprayT+=dt;
+    if(sprayT>.8){target.userData.treated=true;target.material=mats.done;log('Treated plant');onTreated();target=null;sprayT=0;}}}
+  else if(wi<wps.length){if(goTo(wps[wi],dt)<1.2)wi++;}
+  else if(wi===wps.length){wi++;const f=plants.filter(p=>p.userData.found);
+   const np=f.filter(p=>p.userData.t=='pest').length,nd=f.filter(p=>p.userData.t=='disease').length;
+   log(`SCAN DONE: ${np} pest, ${nd} disease`);say('scanDone',{p:3,cd:0,vars:{a:swNum(np),b:swNum(nd)}});}}
+ vel.lerp(dv,ease(4,dt));D.position.addScaledVector(vel,dt);
+ if(D.position.y<1||D.position.y>30){D.position.y=Math.max(1,Math.min(30,D.position.y));vel.y=0;}
+ const lf=-Math.sin(yaw)*vel.x-Math.cos(yaw)*vel.z,ls=Math.cos(yaw)*vel.x-Math.sin(yaw)*vel.z,k=ease(5,dt);
+ D.rotation.x+=(-lf*.012-D.rotation.x)*k;D.rotation.z+=(-ls*.012-D.rotation.z)*k;
+ D.position.y+=Math.sin(clk.elapsedTime*2)*.003;
+ D.rotation.y=yaw;scan();if(spraying)emit();
+ wasSpray=spraying&&mode==='MANUAL';
+ let anySpray=spraying;for(const h of hs)if(helperTick(h,dt))anySpray=true;updP(dt);audioTick(vel.length(),anySpray);chatterTick(dt,vel.length());
+ beam.position.y=-D.position.y/2;beam.scale.set(D.position.y*.125,D.position.y,D.position.y*.125);
+ if(hs.length&&mode!=='MANUAL'){camT.set(0,95,100);C.position.lerp(camT,ease(2,dt));tmp.set(0,0,5);C.lookAt(tmp);pts.material.size=.5;} // swarm: general view of whole field
+ else{pts.material.size=.12;camT.set(Math.sin(yaw)*12,6,Math.cos(yaw)*12).add(D.position);C.position.lerp(camT,ease(3,dt));C.lookAt(D.position);}
+ const fd=plants.filter(p=>p.userData.found);
+ document.getElementById('st').innerHTML=`Mode: <b>${mode}</b> | Alt: ${D.position.y.toFixed(1)}m<br>Detected: ${fd.length} | Treated: ${fd.filter(p=>p.userData.treated).length} | Total infected: ${plants.filter(p=>p.userData.t!='ok').length}`;
+ if(mode==='COMPARE'){tractorTick(dt);const w=innerWidth/2,h=innerHeight;C.aspect=C2.aspect=w/h;C.updateProjectionMatrix();C2.updateProjectionMatrix();R.setScissorTest(true);
+  R.setViewport(0,0,w,h);R.setScissor(0,0,w,h);R.render(S,C);R.setViewport(w,0,w,h);R.setScissor(w,0,w,h);R.render(S,C2);R.setScissorTest(false);}
+ else{C.aspect=innerWidth/innerHeight;C.updateProjectionMatrix();R.setViewport(0,0,innerWidth,innerHeight);R.render(S,C);}}
+setMode('MANUAL');loop();
+onresize=()=>{C.aspect=innerWidth/innerHeight;C.updateProjectionMatrix();R.setSize(innerWidth,innerHeight)};
+</script></body></html>

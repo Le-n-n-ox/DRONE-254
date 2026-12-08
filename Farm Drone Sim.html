@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<!-- saved from url=(0052)file:///C:/Users/User/Desktop/DRONE%20254/index.html -->
+<html><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"><title>Farm Drone Sim</title>
+<style>body{margin:0;overflow:hidden;font-family:monospace}#ui{position:fixed;top:8px;left:8px;background:#000a;color:#0f0;padding:10px;border-radius:6px}button{margin:2px;cursor:pointer}#log{max-height:150px;overflow:auto;font-size:11px;color:#ff0}</style>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
+</head><body>
+<div id="ui">
+<button id="con">Connect Joystick (USB)</button><br>
+<button data-m="MANUAL">Manual</button><button data-m="AUTO">Auto Scan</button><button data-m="AUTOMATION">Automation (Scan+Spray)</button>
+<div id="st">Mode: <b>MANUAL</b> | Alt: 3.1m<br>Detected: 45 | Treated: 45 | Total infected: 150</div><div id="log">Serial error: Failed to execute 'requestPort' on 'Serial': No port selected by the user. (use Chrome/Edge)<br>Manually treated plant<br>Mode: MANUAL<br>Mode: MANUAL<br>PEST at (-23,-7)<br>Treated plant<br>Treated plant<br>PEST at (-3,-7)<br>DISEASE at (-1,-7)<br>Treated plant<br>PEST at (33,-4)<br>Treated plant<br>PEST at (25,-16)<br>Treated plant<br>Treated plant<br>PEST at (23,-16)<br>PEST at (19,-16)<br>Treated plant<br>Treated plant<br>PEST at (-45,-13)<br>DISEASE at (-47,-10)<br>Treated plant<br>PEST at (-53,-16)<br>Treated plant<br>DISEASE at (-17,-19)<br>Treated plant<br>PEST at (5,-22)<br>Treated plant<br>PEST at (17,-22)<br>Treated plant<br>PEST at (45,-22)<br>Treated plant<br>DISEASE at (49,-22)<br>Treated plant<br>PEST at (51,-25)<br>Treated plant<br>PEST at (-19,-25)<br>Treated plant<br>PEST at (-43,-25)<br>Treated plant<br>PEST at (-51,-28)<br>Treated plant<br>Treated plant<br>PEST at (-53,-34)<br>DISEASE at (-51,-31)<br>Treated plant<br>DISEASE at (-33,-34)<br>Treated plant<br>PEST at (-7,-34)<br>Treated plant<br>DISEASE at (-3,-34)<br>Treated plant<br>PEST at (27,-31)<br>Treated plant<br>Treated plant<br>DISEASE at (53,-31)<br>PEST at (51,-34)<br>Treated plant<br>DISEASE at (27,-40)<br>Treated plant<br>PEST at (-25,-43)<br>Treated plant<br>DISEASE at (-33,-43)<br>Treated plant<br>DISEASE at (-49,-49)<br>Treated plant<br>PEST at (-45,-49)<br>Treated plant<br>PEST at (-5,-49)<br>Treated plant<br>PEST at (23,-46)<br>Treated plant<br>Treated plant<br>DISEASE at (43,-46)<br>DISEASE at (43,-49)<br>Treated plant<br>DISEASE at (49,-55)<br>Treated plant<br>DISEASE at (43,-55)<br>Treated plant<br>DISEASE at (33,-55)<br>Treated plant<br>PEST at (23,-52)<br>Treated plant<br>Treated plant<br>DISEASE at (21,-52)<br>PEST at (19,-55)<br>Treated plant<br>Treated plant<br>DISEASE at (-1,-52)<br>PEST at (-3,-52)<br>Treated plant<br>PEST at (-27,-52)<br>Mode: AUTOMATION<br>Mode: MANUAL<br></div>
+<small>Keys: WASD move, Q/E alt, ←/→ yaw, SPACE / joystick button = spray (Manual), M cycle mode</small>
+</div>
+<script type="module">
+import * as THREE from 'three';import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
+const S=new THREE.Scene();S.background=new THREE.Color(0x87ceeb);
+const C=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,.1,1000);
+const R=new THREE.WebGLRenderer({antialias:true});R.setSize(innerWidth,innerHeight);document.body.appendChild(R.domElement);
+S.add(new THREE.HemisphereLight(0xffffff,0x446622,.9));const sun=new THREE.DirectionalLight(0xfff2cc,1.2);sun.position.set(30,50,20);S.add(sun);S.fog=new THREE.Fog(0x87ceeb,80,250);
+// Field: grass around, soil, ridged rows, corn plants
+const F=60;S.add(new THREE.Mesh(new THREE.PlaneGeometry(600,600),new THREE.MeshLambertMaterial({color:0x4f8a2f})).rotateX(-Math.PI/2).translateZ(-.02));
+S.add(new THREE.Mesh(new THREE.PlaneGeometry(F*2,F*2),new THREE.MeshLambertMaterial({color:0x6b4a2b})).rotateX(-Math.PI/2));
+const ridgeM=new THREE.MeshLambertMaterial({color:0x5a3c22});
+for(let z=-F+5;z<F-5;z+=3){const rg=new THREE.Mesh(new THREE.BoxGeometry(F*2-6,.15,.8),ridgeM);rg.position.set(0,.07,z);S.add(rg);}
+const parts=[new THREE.CylinderGeometry(.03,.05,1.9,5).translate(0,.95,0),new THREE.ConeGeometry(.07,.35,4).translate(0,2.05,0)];
+for(let i=0;i<7;i++)parts.push(new THREE.SphereGeometry(.5,6,4).scale(.1,.015,1).translate(0,0,.5).rotateX(-.5-i*.05).rotateY(i*2.4).translate(0,.25+i*.22,0));
+const cg=mergeGeometries(parts);
+const mats={ok:new THREE.MeshLambertMaterial({color:0x3fa535,side:2}),pest:new THREE.MeshLambertMaterial({color:0xd4c21a,side:2}),disease:new THREE.MeshLambertMaterial({color:0x7a3b12,side:2}),done:new THREE.MeshLambertMaterial({color:0x00ffaa,side:2})};
+const plants=[];
+for(let x=-F+5;x<F-5;x+=2)for(let z=-F+5;z<F-5;z+=3){
+ const r=Math.random(),t=r<.04?'pest':r<.07?'disease':'ok';
+ const m=new THREE.Mesh(cg,mats.ok);m.position.set(x+Math.random()*.4,.1,z);m.rotation.y=Math.random()*6.3;m.scale.setScalar(.8+Math.random()*.4);m.userData={t,found:false,treated:false};S.add(m);plants.push(m);}
+// Drone
+const D=new THREE.Group(),SM=c=>new THREE.MeshStandardMaterial({color:c,metalness:.3,roughness:.5}),bm=SM(0x222222),wm=SM(0xf2f2f2),om=SM(0xff6a00);
+const add=(g,m,x=0,y=0,z=0)=>{const o=new THREE.Mesh(g,m);o.position.set(x,y,z);D.add(o);return o};
+add(new THREE.SphereGeometry(.7,20,14).scale(1,.4,1.3),wm);
+add(new THREE.CylinderGeometry(.35,.3,.6,14),om,0,-.4,0);
+add(new THREE.SphereGeometry(.14,10,8),bm,0,-.15,-.9);
+for(const s of[-1,1]){add(new THREE.CylinderGeometry(.04,.04,1.8,6).rotateX(Math.PI/2),bm,s*.5,-.85,0);add(new THREE.CylinderGeometry(.03,.03,.6,6),bm,s*.5,-.55,0);}
+const props=[];for(const[a,b]of[[1,1],[1,-1],[-1,1],[-1,-1]]){
+ add(new THREE.CylinderGeometry(.05,.05,1.6,6).rotateZ(Math.PI/2),bm,a*.55,0,b*.55).rotation.y=Math.atan2(-b,a);
+ add(new THREE.CylinderGeometry(.12,.12,.2,10),bm,a,.08,b);
+ add(new THREE.SphereGeometry(.05,6,6),new THREE.MeshBasicMaterial({color:b<0?0x00ff00:0xff0000}),a,-.05,b);
+ const p=new THREE.Group();p.add(new THREE.Mesh(new THREE.BoxGeometry(1.1,.02,.1),bm),new THREE.Mesh(new THREE.BoxGeometry(.1,.02,1.1),bm));p.position.set(a,.2,b);D.add(p);props.push(p);}
+const beam=new THREE.Mesh(new THREE.ConeGeometry(4,1,24,1,true),new THREE.MeshBasicMaterial({color:0x00ff00,transparent:true,opacity:.15,side:2}));D.add(beam);
+const spray=new THREE.Mesh(new THREE.ConeGeometry(1,1,12,1,true),new THREE.MeshBasicMaterial({color:0x66ccff,transparent:true,opacity:.5}));spray.visible=false;D.add(spray);
+D.position.set(-F+5,8,-F+5);S.add(D);
+// State
+let mode='MANUAL',yaw=0,inp={x:0,y:0,z:0,r:0},keys={},wps=[],wi=0,target=null,sprayT=0;
+const log=t=>{const l=document.getElementById('log');l.innerHTML=t+'<br>'+l.innerHTML};
+function setMode(m){mode=m;wi=0;target=null;
+ if(m!=='MANUAL'){wps=[];let row=0;for(let z=-F+5;z<=F-5;z+=7,row++){const xs=[-F+5,F-5];if(row%2)xs.reverse();xs.forEach(x=>wps.push(new THREE.Vector3(x,8,z)));}}
+ log('Mode: '+m);}
+document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{setMode(b.dataset.m);b.blur()});
+onkeydown=e=>{keys[e.key.toLowerCase()]=1;if(e.key=='m')setMode(['MANUAL','AUTO','AUTOMATION'][(['MANUAL','AUTO','AUTOMATION'].indexOf(mode)+1)%3]);};
+onkeyup=e=>keys[e.key.toLowerCase()]=0;
+// Web Serial joystick: Arduino sends "x,y,btn" or "x,y,z,btn" (0-1023, btn 0=pressed)
+let lastBtn=1;
+document.getElementById('con').onclick=async()=>{
+ try{const p=await navigator.serial.requestPort();await p.open({baudRate:115200});log('Joystick connected');
+ const rd=p.readable.pipeThrough(new TextDecoderStream()).getReader();let buf='';
+ while(true){const{value,done}=await rd.read();if(done)break;buf+=value;let i;
+  while((i=buf.indexOf('\n'))>=0){const v=buf.slice(0,i).trim().split(',').map(Number);buf=buf.slice(i+1);
+   if(v.length<3||v.some(isNaN))continue;const n=a=>Math.abs((a-512)/512)<.1?0:(a-512)/512;
+   inp.x=n(v[0]);inp.y=-n(v[1]);inp.z=v.length>3?-n(v[2]):0;const b=v[v.length-1];
+   inp.spray=b==0;}}}catch(e){log('Serial error: '+e.message+' (use Chrome/Edge)')}};
+// Loop
+const clk=new THREE.Clock(),tmp=new THREE.Vector3();
+function scan(){const r=D.position.y*.5;for(const p of plants){const u=p.userData;
+ if(!u.found&&u.t!=='ok'&&Math.hypot(p.position.x-D.position.x,p.position.z-D.position.z)<r){u.found=true;p.material=mats[u.t];
+  log(`${u.t.toUpperCase()} at (${p.position.x.toFixed(0)},${p.position.z.toFixed(0)})`);}}}
+// Smooth physics: velocity eases toward desired velocity, tilt follows acceleration
+const vel=new THREE.Vector3(),dv=new THREE.Vector3(),camT=new THREE.Vector3();let yawV=0;D.rotation.order='YXZ';
+const ease=(k,dt)=>1-Math.exp(-k*dt);
+function goTo(t,dt,sp=10){tmp.subVectors(t,D.position);const d=tmp.length();
+ dv.copy(tmp).normalize().multiplyScalar(Math.min(sp,d*1.2));
+ if(Math.hypot(tmp.x,tmp.z)>1.5){let a=Math.atan2(-tmp.x,-tmp.z)-yaw;a=Math.atan2(Math.sin(a),Math.cos(a));yaw+=a*ease(3,dt);}return d;}
+// Spray droplets (particles with gravity + drag) from 4 nozzles
+const N=4000,pg=new THREE.BufferGeometry(),pp=new Float32Array(N*3).fill(-99),pv=new Float32Array(N*3);let pi=0;
+pg.setAttribute('position',new THREE.BufferAttribute(pp,3));
+const pts=new THREE.Points(pg,new THREE.PointsMaterial({color:0xd8f0ff,size:.12,transparent:true,opacity:.55,depthWrite:false}));pts.frustumCulled=false;S.add(pts);
+const noz=[[1,1],[1,-1],[-1,1],[-1,-1]].map(([a,b])=>new THREE.Vector3(a*.9,-.15,b*.9));
+function emit(){D.updateMatrixWorld();for(const n of noz){const w=D.localToWorld(n.clone());for(let k=0;k<14;k++){const i=pi*3;pi=(pi+1)%N;
+ pp[i]=w.x;pp[i+1]=w.y;pp[i+2]=w.z;pv[i]=vel.x+(Math.random()-.5)*2.5;pv[i+1]=-4-Math.random()*3;pv[i+2]=vel.z+(Math.random()-.5)*2.5;}}}
+function updP(dt){for(let i=0;i<N*3;i+=3){if(pp[i+1]<-50)continue;pv[i+1]-=9.8*dt;pv[i]*=.97;pv[i+2]*=.97;
+ pp[i]+=pv[i]*dt;pp[i+1]+=pv[i+1]*dt;pp[i+2]+=pv[i+2]*dt;if(pp[i+1]<.05)pp[i+1]=-99;}pg.attributes.position.needsUpdate=true;}
+function treat(r,msg){for(const p of plants){const u=p.userData;if(u.t!=='ok'&&!u.treated&&Math.hypot(p.position.x-D.position.x,p.position.z-D.position.z)<r){u.found=u.treated=true;p.material=mats.done;log(msg);}}}
+function loop(){requestAnimationFrame(loop);const dt=Math.min(clk.getDelta(),.05);
+ props.forEach(p=>p.rotation.y+=1);let spraying=false;dv.set(0,0,0);
+ if(mode==='MANUAL'){
+  const f=(keys.w?1:0)-(keys.s?1:0)+inp.y,s=(keys.d?1:0)-(keys.a?1:0)+inp.x,u=(keys.e?1:0)-(keys.q?1:0)+inp.z;
+  yawV+=(((keys.arrowleft?1:0)-(keys.arrowright?1:0))*2-yawV)*ease(4,dt);yaw+=yawV*dt;
+  dv.set((-Math.sin(yaw)*f+Math.cos(yaw)*s)*12,u*6,(-Math.cos(yaw)*f-Math.sin(yaw)*s)*12);
+  if(keys[' ']||inp.spray){spraying=true;treat(1.8,'Manually treated plant');}
+ }else{
+  if(mode==='AUTOMATION'&&!target)target=plants.find(p=>p.userData.found&&!p.userData.treated);
+  if(target){if(goTo(target.position.clone().setY(3),dt)<.8){spraying=true;sprayT+=dt;
+    if(sprayT>1.5){target.userData.treated=true;target.material=mats.done;log('Treated plant');target=null;sprayT=0;}}}
+  else if(wi<wps.length){if(goTo(wps[wi],dt)<1.2)wi++;}
+  else if(wi===wps.length){wi++;const f=plants.filter(p=>p.userData.found);
+   log(`SCAN DONE: ${f.filter(p=>p.userData.t=='pest').length} pest, ${f.filter(p=>p.userData.t=='disease').length} disease`);}}
+ vel.lerp(dv,ease(2.5,dt));D.position.addScaledVector(vel,dt);
+ if(D.position.y<1||D.position.y>30){D.position.y=Math.max(1,Math.min(30,D.position.y));vel.y=0;}
+ const lf=-Math.sin(yaw)*vel.x-Math.cos(yaw)*vel.z,ls=Math.cos(yaw)*vel.x-Math.sin(yaw)*vel.z,k=ease(5,dt);
+ D.rotation.x+=(-lf*.025-D.rotation.x)*k;D.rotation.z+=(-ls*.025-D.rotation.z)*k;
+ D.position.y+=Math.sin(clk.elapsedTime*2)*.003;
+ D.rotation.y=yaw;scan();if(spraying)emit();updP(dt);
+ beam.position.y=-D.position.y/2;beam.scale.set(D.position.y*.125,D.position.y,D.position.y*.125);
+ camT.set(Math.sin(yaw)*12,6,Math.cos(yaw)*12).add(D.position);C.position.lerp(camT,ease(3,dt));C.lookAt(D.position);
+ const fd=plants.filter(p=>p.userData.found);
+ document.getElementById('st').innerHTML=`Mode: <b>${mode}</b> | Alt: ${D.position.y.toFixed(1)}m<br>Detected: ${fd.length} | Treated: ${fd.filter(p=>p.userData.treated).length} | Total infected: ${plants.filter(p=>p.userData.t!='ok').length}`;
+ R.render(S,C);}
+setMode('MANUAL');loop();
+onresize=()=>{C.aspect=innerWidth/innerHeight;C.updateProjectionMatrix();R.setSize(innerWidth,innerHeight)};
+</script>
+<canvas data-engine="three.js r160" width="1912" height="936" style="display: block; width: 1912px; height: 936px;"></canvas></body></html>
