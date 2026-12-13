@@ -11,3 +11,8 @@ frontend/dist/
 .pytest_cache/
 test-results/
 playwright-report/
+missions/
+logs/
+sitl/
+*.blend1
+*.blend2

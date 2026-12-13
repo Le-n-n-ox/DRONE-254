@@ -1,0 +1,94 @@
+# DRONE 254 drone configuration.
+#
+# Every number about the real drone lives here, with comments, and is tracked in
+# git. This file is NOT a secret file: it contains no credentials. Values marked
+# PLACEHOLDER must be replaced from the real drone's specification before a real
+# flight; the simulated drone uses sensible defaults and does not need them.
+
+[vehicle]
+name = "DRONE-254"
+# PLACEHOLDER - set from the real drone's specification
+wheelbase_m = 0.0
+# PLACEHOLDER - set from the real drone's specification
+width_m = 2.0
+# PLACEHOLDER - set from the real drone's specification
+mass_kg = 25.0
+# PLACEHOLDER - set from the real drone's specification
+max_takeoff_weight_kg = 30.0
+
+[spray]
+# PLACEHOLDER - set from the real drone's specification
+swath_width_m = 4.0
+# PLACEHOLDER - set from the real drone's specification
+overlap_fraction = 0.10
+# PLACEHOLDER - set from the real drone's specification
+spray_height_m = 2.5
+spray_height_min_m = 1.5
+spray_height_max_m = 4.0
+# PLACEHOLDER - set from the real drone's specification
+spray_speed_mps = 4.0
+max_spray_speed_mps = 6.0
+transit_height_m = 10.0
+max_height_m = 30.0
+# PLACEHOLDER - set from the real drone's specification
+default_rate_l_per_ha = 10.0
+min_rate_l_per_ha = 2.0
+max_rate_l_per_ha = 40.0
+# PLACEHOLDER - set from the real drone's specification
+tank_capacity_l = 10.0
+tank_reserve_l = 1.0
+
+[pump]
+# PLACEHOLDER - set from the real drone's specification
+servo_channel = 0
+relay_channel = 0
+use_servo = true
+# PLACEHOLDER - set from the real drone's specification
+servo_off_pwm = 1000
+servo_full_pwm = 2000
+relay_off_value = 0
+relay_on_value = 1
+# PLACEHOLDER - set from the real drone's specification
+flow_at_full_l_min = 12.0
+
+[battery]
+# PLACEHOLDER - set from the real drone's specification
+reserve_pct = 30.0
+hard_floor_pct = 20.0
+# PLACEHOLDER - set from the real drone's specification
+nominal_voltage_v = 22.2
+full_voltage_v = 25.2
+empty_voltage_v = 18.0
+capacity_wh = 2200.0
+
+[geofence]
+# PLACEHOLDER - set from the real drone's specification
+buffer_m = 5.0
+min_separation_m = 6.0
+max_wind_mps = 8.0
+
+[link]
+# PLACEHOLDER - set from the real drone's specification
+telemetry_timeout_s = 3.0
+max_mission_time_min = 25.0
+
+[mission]
+# PLACEHOLDER - set from the real drone's specification
+tick_hz = 10.0
+max_rows_per_mission = 200
+
+[mavlink]
+# Only loopback addresses are accepted unless the owner sets
+# DRONE254_ALLOW_REAL_HARDWARE=1 (the project never sets it).
+connection = "udpclient:127.0.0.1:14550"
+source_system = 255
+source_component = 1
+guided_mode_id = 0  # set from the flight controller's GUIDED mode id
+# PLACEHOLDER - set from the real flight controller
+autoconnect = false
+
+[drift]
+# Droplet fall time used to shift the sprayed patch downwind.
+fall_time_s = 0.6
+# Start the pump early enough that the shifted patch still lands inside the row.
+drift_margin_m = 0.5
