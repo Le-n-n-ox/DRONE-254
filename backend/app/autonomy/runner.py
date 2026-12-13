@@ -1,0 +1,249 @@
+"""One 10 Hz mission loop, one mission at a time, clean shutdown.
+
+``run_mission`` drives a :class:`~app.autonomy.mission.Mission` until it reaches a
+terminal state (or is stopped).  :class:`MissionRunner` owns the process-wide
+single mission lock and runs that loop on a daemon thread so the API can start a
+mission without blocking a request.
+
+No wall clock is read by the mission itself: the clock is explicit.  The runner
+paces the loop with ``time.sleep`` only for background execution; tests call
+``run_mission`` with a virtual clock and a fixed ``tick_s`` and never sleep.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import threading
+import time
+from typing import Any, Callable
+
+from app.autonomy.flight_log import MISSIONS_DIR
+from app.autonomy.mission import Mission, MissionState, MissionStatus
+from app.autonomy.models import MissionPlan
+from app.autonomy.vehicle import SimVehicle, Vehicle
+
+TICK_S = 0.1
+FINAL_STATES = frozenset(
+    {
+        MissionState.DONE,
+        MissionState.FAILED,
+        MissionState.ABORT_RTL,
+    }
+)
+
+# EMERGENCY_LAND is not final: the loop must keep ticking it until LANDING/DONE
+# so the drone actually lands and the flight log is complete.
+
+OnEvent = Callable[[str, dict[str, Any]], None]
+
+
+def _emit(on_event: OnEvent | None, kind: str, payload: dict[str, Any]) -> None:
+    if on_event is None:
+        return
+    try:
+        on_event(kind, payload)
+    except Exception:  # noqa: BLE001 - a UI callback must never kill the loop
+        pass
+
+
+def run_mission(
+    plan: MissionPlan,
+    vehicle: Vehicle,
+    clock: float | Any | None = None,
+    on_event: OnEvent | None = None,
+    *,
+    tick_s: float = TICK_S,
+    stop_event: threading.Event | None = None,
+    log: str | None = None,
+) -> MissionStatus:
+    """Run ``plan`` to completion (or until stopped) and return the final status.
+
+    Blocks until the mission is terminal or ``stop_event`` is set.  Cleans up
+    the flight log and disconnects the vehicle on the way out.
+    """
+    mission = Mission(plan, vehicle, clock=clock, log=log, on_event=None)
+    mission.start()
+    _emit(on_event, "mission_started", {"mission_id": mission.mission_id, "plan_id": plan.id})
+    while mission.state not in FINAL_STATES:
+        if stop_event is not None and stop_event.is_set():
+            mission.return_home()
+            break
+        mission.tick(tick_s)
+        _emit(
+            on_event,
+            "tick",
+            {
+                "mission_id": mission.mission_id,
+                "state": mission.state.value,
+                "progress_pct": mission.status().progress_pct,
+            },
+        )
+    mission.cleanup()
+    _emit(on_event, "mission_finished", {"mission_id": mission.mission_id, "state": mission.state.value})
+    try:
+        disconnect = getattr(vehicle, "disconnect", None)
+        if callable(disconnect):
+            result = disconnect()
+            if asyncio.iscoroutine(result):
+                asyncio.run(result)
+    except Exception:  # noqa: BLE001 - best effort shutdown
+        pass
+    return mission.status()
+
+
+class MissionRunner:
+    """Process-wide owner of at most one mission, run on a background thread."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._mission: Mission | None = None
+        self._vehicle: SimVehicle | None = None
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._speed = 1.0
+
+    @property
+    def mission(self) -> Mission | None:
+        return self._mission
+
+    @property
+    def running(self) -> bool:
+        return self._mission is not None and self._mission.state not in FINAL_STATES
+
+    def start(
+        self,
+        plan: MissionPlan,
+        *,
+        speed: float = 1.0,
+        log: str | None = None,
+        on_event: OnEvent | None = None,
+        mission_id: str | None = None,
+    ) -> MissionStatus:
+        """Start a mission.  Raises RuntimeError if one is already running."""
+        with self._lock:
+            if self.running:
+                raise RuntimeError("a mission is already running")
+            vehicle = SimVehicle(field=plan.field, tank_capacity_l=max(10.0, plan.litres_l))
+            # SimVehicle.connect() is async; run it on a private loop.
+            asyncio.run(vehicle.connect())
+            mission = Mission(
+                plan,
+                vehicle,
+                clock=0.0,
+                log=log,
+                on_event=None,
+                mission_id=mission_id,
+            )
+            mission.start()
+            self._mission = mission
+            self._vehicle = vehicle
+            self._speed = max(0.1, float(speed))
+            self._stop.clear()
+            thread = threading.Thread(
+                target=self._run_loop,
+                args=(mission, on_event),
+                name="mission-runner",
+                daemon=True,
+            )
+            self._thread = thread
+            thread.start()
+            return mission.status()
+
+    def _run_loop(self, mission: Mission, on_event: OnEvent | None) -> None:
+        delay = TICK_S / self._speed
+        try:
+            while mission.state not in FINAL_STATES and not self._stop.is_set():
+                mission.tick(TICK_S)
+                _emit(
+                    on_event,
+                    "tick",
+                    {
+                        "mission_id": mission.mission_id,
+                        "state": mission.state.value,
+                        "progress_pct": mission.status().progress_pct,
+                    },
+                )
+                self._stop.wait(delay)
+        except Exception as exc:  # noqa: BLE001 - surface as a failed mission
+            logging.getLogger("drone254.runner").exception("mission loop failed: %s", exc)
+            mission.cleanup()
+            _emit(on_event, "runner_error", {"error": str(exc)})
+        finally:
+            with self._lock:
+                if self._mission is mission:
+                    self._mission = None
+                    self._vehicle = None
+            try:
+                mission.cleanup()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                disconnect = getattr(mission.vehicle, "disconnect", None)
+                if callable(disconnect):
+                    result = disconnect()
+                    if asyncio.iscoroutine(result):
+                        asyncio.run(result)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def stop(self, *, mode: str = "return_home") -> MissionStatus | None:
+        """Ask the running mission to return home or stop (land in place).
+
+        Does not halt the loop: the mission continues its landing/abort until it
+        reaches a terminal state, so the flight log is complete.
+        """
+        with self._lock:
+            mission = self._mission
+            if mission is None:
+                return None
+        if mission.state not in FINAL_STATES:
+            if mode == "stop":
+                mission.stop()
+            else:
+                mission.return_home()
+        return mission.status()
+
+    def shutdown(self) -> MissionStatus | None:
+        """Hard stop: halt the loop and return home (used on server shutdown)."""
+        with self._lock:
+            mission = self._mission
+            if mission is None:
+                return None
+        self._stop.set()
+        if mission.state not in FINAL_STATES:
+            mission.return_home()
+        return mission.status()
+
+    def reset(self) -> None:
+        """Forget the current mission (after it is terminal)."""
+        with self._lock:
+            if self._mission is not None and self._mission.state in FINAL_STATES:
+                self._mission = None
+                self._vehicle = None
+
+
+def default_mission_log(mission_id: str) -> str:
+    """A per-mission JSONL path under the gitignored ``missions/`` folder."""
+    MISSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in mission_id)[:80]
+    return str(MISSIONS_DIR / f"{safe}.jsonl")
+
+
+# Convenience wrapper used by scripts and tests.
+def run_mission_blocking(
+    plan: MissionPlan,
+    *,
+    speed: float = 1.0,
+    on_event: OnEvent | None = None,
+    log: str | None = None,
+) -> MissionStatus:
+    """Start a mission on a fresh SimVehicle and block until it is terminal."""
+    runner = MissionRunner()
+    try:
+        status = runner.start(plan, speed=speed, log=log, on_event=on_event)
+        deadline = time.monotonic() + 3600
+        while runner.running and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return runner.stop(mode="return_home") or status
+    finally:
+        runner.reset()

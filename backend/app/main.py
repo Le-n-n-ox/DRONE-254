@@ -18,6 +18,7 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import config, elevenlabs, mpesa
+from .api import router as mission_api
 from .security import install_origin_guard, resolve_static
 
 log = logging.getLogger("drone254")
@@ -47,6 +48,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="DRONE 254", version="1.0.0", lifespan=lifespan)
 install_origin_guard(app)
+app.include_router(mission_api)
 
 
 def _file_response(path: Path) -> Response:
@@ -55,7 +57,7 @@ def _file_response(path: Path) -> Response:
 
 @app.get("/api/status")
 async def status() -> dict[str, bool]:
-    return {"eleven": config.HAS_KEY}
+    return {"eleven": config.HAS_KEY, "nvidia": bool(config.NVIDIA_API_KEY)}
 
 
 @app.get("/api/info")
