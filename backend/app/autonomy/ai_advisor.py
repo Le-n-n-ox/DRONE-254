@@ -24,7 +24,7 @@ import logging
 import math
 import time
 from collections import deque
-from typing import Any, Awaitable, Callable, Iterable, Literal, Sequence
+from typing import Any, Awaitable, Callable, Iterable, Sequence
 
 import httpx
 

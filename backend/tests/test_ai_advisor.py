@@ -9,8 +9,8 @@ from app.autonomy import ai_advisor
 from app.autonomy.ai_advisor import (
     AIAdvisor,
     AIError,
-    AIUnavailable,
     AIResponseInvalid,
+    AIUnavailable,
     validate_summary,
 )
 from app.autonomy.models import FlightLogTotals, MissionSummary
