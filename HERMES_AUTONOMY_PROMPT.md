@@ -18,6 +18,52 @@ more than a big piece that is not.** Work in the phases in §8, in order. Run th
 
 ---
 
+## STEP ZERO: Set up the git branches FIRST (before anything else)
+
+Do this before you read, install, back up or change anything. The owners must always be able to go
+back to the state the project is in right now, if anything goes wrong.
+
+The repo is on branch `master` right now. It has a remote called `origin`. **Never push to it.**
+
+1. **Check the state.** Run `git status` and `git branch -a` and write the output into
+   `AUTONOMY_REPORT.md` later.
+   - If there are uncommitted changes, **do not throw them away.** Commit them on `master` with the
+     message `Snapshot before overnight work` so they are saved. (`.env.txt` and
+     `mpesa-prompt/config.json` are already gitignored, so never force-add them.)
+2. **Mark the starting point:** `git tag before-overnight-work`. If that tag already exists, add the
+   date and time to the name.
+3. **Create the three branches, in this order, from that starting point:**
+   1. `main`: an exact copy of the current `master`. If `main` already exists, leave it as it is and
+      write that down.
+   2. `develop`: created from `main`.
+   3. `feature/lennox`: created from `develop`.
+4. **Switch to `feature/lennox`.**
+5. **Check it worked:**
+   - `git branch --show-current` must print `feature/lennox`.
+   - `git rev-parse main develop feature/lennox before-overnight-work` must print the same commit
+     4 times.
+   - If either check fails, fix it before doing anything else.
+
+**Branch rules for the whole night:**
+- **Every change and every commit goes on `feature/lennox` only.**
+- Never commit to, merge into, rebase, reset or delete `main`, `develop`, `master` or the
+  `before-overnight-work` tag. They are the owners' safe copies of the project.
+- **Do not merge `feature/lennox` into `develop` or `main`.** The owners will review it and merge it
+  themselves.
+- Before every commit, run `git branch --show-current` and check that it says `feature/lennox`.
+- Subagents work on `feature/lennox` (or a git worktree made from it) and never switch branches.
+- Never push, never add or change remotes, never force anything.
+
+**In the final report, tell the owners how to go back,** in plain steps:
+- "To see the project as it was before tonight: `git switch main`"
+- "To compare everything that changed tonight: `git diff main feature/lennox`"
+- "To throw tonight's work away completely: just keep using `main` or `develop` and delete
+  `feature/lennox`."
+
+Only when STEP ZERO is done and checked, start Phase A.
+
+---
+
 ## 0. The goal, stated honestly
 
 DRONE 254 is meant to connect to a real crop-spraying drone and guide it, so that it sprays a farm
@@ -79,7 +125,7 @@ must still work fully without it.
    Do not delete `audio-cache/` or any `.mp3` in it. Leave `joystick/joystick.ino`,
    `Farm Drone Sim.html` and `legacy/` untouched.
 6. **Git:**
-   - Create and switch to a new branch `autonomy` from the current `master`.
+   - Set up the branches exactly as in STEP ZERO, and work only on `feature/lennox`.
    - Commit after each phase passes its checks.
    - **Never push**, never add a remote, never force, never rewrite history, never commit secrets.
    - Add new runtime folders (`missions/`, SITL files, logs) to `.gitignore` before your first
@@ -590,7 +636,8 @@ Order matters: the early phases are the foundation for safety. If time runs out,
 finish B–E fully than to start everything.
 
 - **Phase A — Setup and baseline.**
-  - Make the backup, create the `autonomy` branch and update `.gitignore`.
+  - Check that STEP ZERO is done and that you are on `feature/lennox`. Then make the backup and
+    update `.gitignore`.
   - Read every file in §2.
   - Run the **existing** full check loop and record the result. If it is not green before you start,
     write down what was already failing and do not "fix" it by changing tests.
@@ -756,6 +803,9 @@ genuine attempts, put the error output in the report and continue with the other
   - the new voice lines for the team to check
   - known limitations
   - **a clear list of what still needs a human and a real drone before any real spraying**
-- [ ] Each phase was committed on the `autonomy` branch. Nothing was pushed.
+- [ ] Each phase was committed on `feature/lennox`.
+- [ ] `main`, `develop`, `master` and the `before-overnight-work` tag still point at the starting
+      commit. Check with `git rev-parse` and put the output in the report.
+- [ ] Nothing was merged or pushed. The report tells the owners how to go back.
 
-Begin now with Phase A. Do not ask any questions.
+Begin now with STEP ZERO (the branches), then Phase A. Do not ask any questions.
