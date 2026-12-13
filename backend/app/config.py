@@ -72,6 +72,35 @@ if not HAS_KEY:
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 
+# ---------------------------------------------------------------------------
+# NVIDIA assistant (server-side only; the key never reaches the browser)
+# ---------------------------------------------------------------------------
+NVIDIA_API_KEY = _ENV.get("NVIDIA_API_KEY", "")
+NVIDIA_BASE_URL = _ENV.get("NVIDIA_BASE_URL", "")
+NVIDIA_MODEL_ID = _ENV.get("NVIDIA_MODEL_ID", "")
+NVIDIA_MAX_CALLS_PER_HOUR = int(_ENV.get("NVIDIA_MAX_CALLS_PER_HOUR", "30") or 30)
+
+
+def nvidia_settings() -> tuple[str, str, str, int]:
+    """Re-read the NVIDIA settings on every call (no caching of secrets)."""
+    env = load_env()
+    try:
+        cap = int(env.get("NVIDIA_MAX_CALLS_PER_HOUR", "30") or 30)
+    except ValueError:
+        cap = 30
+    return (
+        env.get("NVIDIA_API_KEY", ""),
+        env.get("NVIDIA_BASE_URL", "").rstrip("/"),
+        env.get("NVIDIA_MODEL_ID", ""),
+        max(0, cap),
+    )
+
+
+def nvidia_key_configured() -> bool:
+    """True when a key is present. /api/status exposes only this boolean."""
+    return bool(nvidia_settings()[0])
+
+
 def preload_enabled() -> bool:
     """Startup preload is on by default; tests/CI can disable it with DRONE254_PRELOAD=0."""
     return os.environ.get("DRONE254_PRELOAD", "1") != "0"
