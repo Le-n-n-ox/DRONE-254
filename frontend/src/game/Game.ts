@@ -7,7 +7,7 @@ import { swNum } from "../voice/swNum";
 import rawLines from "../voice/voiceLines.json";
 import type { CompareStats, GameMode, HudState } from "../types";
 import { Field, type Plant, type PlantKind } from "./field";
-import { cloneDrone, createDrone, type DroneRig } from "./drone";
+import { cloneDrone, createDrone, enableDroneShadows, type DroneRig } from "./drone";
 import { SprayParticles } from "./particles";
 import { Tractor } from "./tractor";
 import { ease, angleDelta, clamp, yawTo } from "./physics";
@@ -113,12 +113,23 @@ export class Game implements GameApi {
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.host.appendChild(this.renderer.domElement);
 
     const hemi = new THREE.HemisphereLight(0xffffff, 0x446622, 0.9);
     this.scene.add(hemi);
     const sun = new THREE.DirectionalLight(0xfff2cc, 1.2);
-    sun.position.set(30, 50, 20);
+    sun.position.set(45, 38, 25);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.camera.left = -70;
+    sun.shadow.camera.right = 70;
+    sun.shadow.camera.top = 70;
+    sun.shadow.camera.bottom = -70;
+    sun.shadow.camera.near = 1;
+    sun.shadow.camera.far = 200;
+    sun.shadow.bias = -0.0005;
     this.scene.add(sun);
 
     this.field = new Field(this.scene);
@@ -133,7 +144,11 @@ export class Game implements GameApi {
 
     this.main = createDrone();
     this.main.group.position.set(-55, 8, -55);
+    enableDroneShadows(this.main);
     this.scene.add(this.main.group);
+    this.tractor.group.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh === true) (child as THREE.Mesh).castShadow = true;
+    });
 
     this.audio = new AudioEngine({
       onElevenStatus: () => this.pushHud(),

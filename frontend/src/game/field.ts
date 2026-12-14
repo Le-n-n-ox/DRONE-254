@@ -77,12 +77,14 @@ function addField(
   );
   soil.rotation.x = -Math.PI / 2;
   soil.position.x = offsetX;
+  soil.receiveShadow = true;
   scene.add(soil);
 
   const ridgeMaterial = new THREE.MeshLambertMaterial({ color: 0x5a3c22 });
   for (let z = -FIELD_HALF + 5; z < FIELD_HALF - 5; z += 3) {
     const ridge = new THREE.Mesh(new THREE.BoxGeometry(FIELD_SIZE * 2 - 6, 0.15, 0.8), ridgeMaterial);
     ridge.position.set(offsetX, 0.07, z);
+    ridge.receiveShadow = true;
     scene.add(ridge);
   }
 
@@ -93,6 +95,7 @@ function addField(
       mesh.position.set(offsetX + x + Math.random() * 0.4, 0.1, z);
       mesh.rotation.y = Math.random() * 6.3;
       mesh.scale.setScalar(0.8 + Math.random() * 0.4);
+      mesh.castShadow = true;
       mesh.userData = { kind, found: false, treated: false, claim: false, squashed: false };
       scene.add(mesh);
       target.push({
@@ -105,6 +108,62 @@ function addField(
       });
     }
   }
+
+  addFence(scene, offsetX);
+  addHomePad(scene, offsetX);
+}
+
+const FENCE_STEP = 11;
+
+/** Wooden fence posts and rails around the field edge (the geofence). */
+function addFence(scene: THREE.Scene, offsetX: number): void {
+  const wood = new THREE.MeshLambertMaterial({ color: 0x7a5c3a });
+  const postGeometry = new THREE.BoxGeometry(0.25, 1.2, 0.25);
+  const span = FIELD_HALF * 2;
+  for (let side = 0; side < 4; side++) {
+    for (let step = 0; step <= span; step += FENCE_STEP) {
+      const along = -FIELD_HALF + Math.min(step, span);
+      const post = new THREE.Mesh(postGeometry, wood);
+      if (side === 0) post.position.set(offsetX + along, 0.6, -FIELD_HALF);
+      else if (side === 1) post.position.set(offsetX + along, 0.6, FIELD_HALF);
+      else if (side === 2) post.position.set(offsetX - FIELD_HALF, 0.6, along);
+      else post.position.set(offsetX + FIELD_HALF, 0.6, along);
+      post.castShadow = true;
+      scene.add(post);
+    }
+    for (const height of [0.45, 0.85]) {
+      const horizontal = side < 2;
+      const rail = new THREE.Mesh(
+        horizontal ? new THREE.BoxGeometry(span, 0.08, 0.08) : new THREE.BoxGeometry(0.08, 0.08, span),
+        wood,
+      );
+      if (side === 0) rail.position.set(offsetX, height, -FIELD_HALF);
+      else if (side === 1) rail.position.set(offsetX, height, FIELD_HALF);
+      else if (side === 2) rail.position.set(offsetX - FIELD_HALF, height, 0);
+      else rail.position.set(offsetX + FIELD_HALF, height, 0);
+      rail.castShadow = true;
+      scene.add(rail);
+    }
+  }
+}
+
+/** Launch/landing pad at the field home corner, where the drone spawns. */
+function addHomePad(scene: THREE.Scene, offsetX: number): void {
+  const pad = new THREE.Mesh(
+    new THREE.CircleGeometry(2.2, 28),
+    new THREE.MeshLambertMaterial({ color: 0x3d3d3d }),
+  );
+  pad.rotation.x = -Math.PI / 2;
+  pad.position.set(offsetX - FIELD_HALF, 0.03, -FIELD_HALF);
+  pad.receiveShadow = true;
+  scene.add(pad);
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(1.7, 2.2, 28),
+    new THREE.MeshBasicMaterial({ color: 0xff6a00, side: THREE.DoubleSide }),
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.set(offsetX - FIELD_HALF, 0.05, -FIELD_HALF);
+  scene.add(ring);
 }
 
 export class Field {
@@ -125,6 +184,7 @@ export class Field {
     );
     grass.rotation.x = -Math.PI / 2;
     grass.position.z = -0.02;
+    grass.receiveShadow = true;
     scene.add(grass);
 
     addField(scene, 0, this.materials, this.geometry, this.plants);

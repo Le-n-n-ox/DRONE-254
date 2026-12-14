@@ -115,6 +115,19 @@ function findByTag(parent: THREE.Object3D, tag: string): THREE.Object3D | undefi
   return undefined;
 }
 
+/**
+ * Lets the solid parts cast shadows.  The scan beam and spray cone stay
+ * shadowless: they are translucent effects, and their shadows would read as
+ * solid geometry on the ground.  Clones inherit the flags.
+ */
+export function enableDroneShadows(rig: DroneRig): void {
+  rig.group.traverse((child) => {
+    if ((child as THREE.Mesh).isMesh !== true) return;
+    if (child.userData[TAG_BEAM] === true || child.userData[TAG_SPRAY] === true) return;
+    (child as THREE.Mesh).castShadow = true;
+  });
+}
+
 /** Clones a drone rig (sharing geometry/materials) for swarm members. */
 export function cloneDrone(rig: DroneRig): DroneRig {
   const group = rig.group.clone(true) as THREE.Group;
