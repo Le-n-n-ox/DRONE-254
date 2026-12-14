@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 
 import pytest
+from hypothesis import given, settings, strategies as st
 
 from app.autonomy.field_model import (
     FieldError,
@@ -12,7 +13,7 @@ from app.autonomy.field_model import (
     validate_field,
 )
 from app.autonomy.geo import point_in_polygon
-from app.autonomy.models import MissionMode
+from app.autonomy.models import FieldDef, MissionMode
 from app.autonomy.planner import plan_full_coverage, plan_spot_spray, plan_survey, split_for_swarm
 
 CELL = 0.5
@@ -228,12 +229,6 @@ def test_survey_has_no_spray_legs() -> None:
 # ---------------------------------------------------------------------------
 # Property test: random rectangular fields still get >= 98% coverage
 # ---------------------------------------------------------------------------
-from hypothesis import given, settings  # noqa: E402
-from hypothesis import strategies as st
-
-from app.autonomy.models import FieldDef  # noqa: E402
-
-
 @given(
     width=st.floats(min_value=30, max_value=80, allow_nan=False, allow_infinity=False),
     height=st.floats(min_value=30, max_value=80, allow_nan=False, allow_infinity=False),
