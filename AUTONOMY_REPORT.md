@@ -334,15 +334,15 @@ Found by round-2 tests while fixing (all covered, all in the suite):
   only), so the form stays single-drone rather than fake it.
 - WebSocket telemetry: the live view polls HTTP every 2 s instead; same visible
   behaviour (follow, banner < 3 s), less protocol to break.
-- Stock-port e2e: port 2540 is squatted by a stale pre-round-2 server (PID 51480,
-  not this session's, still LISTENING at the final check; left running — not
-  mine to kill). Playwright's `reuseExistingServer: true` reuses it, so any
-  stock-port run tests the OLD code and fails on the old resume bug (plus old
-  wind default 1.5 and old plan hash — all confirmed in the failure panels).
-  Verified 9/9 on port 2542 instead, with `DRONE254_EXTRA_ORIGINS` set (the
-  origin guard 403s API calls from any other port) and `DRONE254_PRELOAD=0`.
-  Caution: `Get-NetTCPConnection -LocalPort 2540` missed the listener twice;
-  `netstat -ano` showed it.
+- Stock-port e2e caveat (resolved): port 2540 was squatted by a stale
+  pre-round-2 server (PID 51480). Playwright's `reuseExistingServer: true`
+  reused it, so stock-port runs tested the OLD code and failed on the old
+  resume bug (plus old wind default 1.5 and old plan hash — all confirmed in
+  the failure panels). The operator approved killing it; afterwards the stock
+  run below went 9/9. If a squatter returns, verify on another port with
+  `DRONE254_EXTRA_ORIGINS` set (the origin guard 403s API calls from any other
+  port). Caution: `Get-NetTCPConnection -LocalPort 2540` missed the listener
+  twice; `netstat -ano` showed it.
 
 ## Final check loop (one clean run, this code)
 
@@ -354,9 +354,10 @@ backend:
 frontend:
   npx vitest run                → 40 passed (4 files)
   npx tsc --noEmit              → clean, no output
-  npx playwright test           → 9 passed (36.8s), mission + 8 smoke,
-                                  on port 2542 with DRONE254_EXTRA_ORIGINS set
-                                  and DRONE254_PRELOAD=0 (see squatter note)
+  npx playwright test           → 9 passed (38.2s), mission + 8 smoke,
+                                  stock port 2540 with DRONE254_PRELOAD=0
+                                  (after the PID 51480 squatter was killed;
+                                  also 9 passed on 2542 beforehand)
 ```
 
 - Secret grep: first-8-chars of the 2 configured secrets across 403 repo files
@@ -386,8 +387,8 @@ frontend:
 
 ## What still needs a human and a real drone
 
-- Kill or reclaim port squatters before stock e2e (see above); approve a new
-  NVIDIA model id (configured one is degraded) or raise the call budget.
+- Approve a new NVIDIA model id (configured one is degraded) or raise the
+  call budget.
 - Real SITL (ArduPilot + MAVProxy) and real-vehicle testing: the MAVLink path is
   fake-peer tested only, and the self-echo fix wants a real peer review.
 - Real joystick + real spray rig to validate PAUSE routing, drift constants and
