@@ -7,6 +7,7 @@ import { LogPanel } from "./ui/LogPanel";
 import { MpesaPanel } from "./ui/MpesaPanel";
 import { StatusBar } from "./ui/StatusBar";
 import { Subtitle } from "./ui/Subtitle";
+import { MissionControl } from "./mission/MissionControl";
 import "./styles.css";
 
 export default function App() {
@@ -14,6 +15,7 @@ export default function App() {
   const [game, setGame] = useState<GameApi | null>(null);
   const [hud, setHud] = useState<HudState>(INITIAL_HUD);
   const [subtitle, setSubtitle] = useState({ text: "", visible: false });
+  const [missionOpen, setMissionOpen] = useState(false);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -33,6 +35,14 @@ export default function App() {
     <div className="app">
       <div className="canvas-host" ref={hostRef} />
       <div id="ui">
+        <button
+          type="button"
+          id="mission-open"
+          className="mission-open"
+          onClick={() => setMissionOpen(true)}
+        >
+          Mission Control
+        </button>
         <ControlPanel
           hud={hud}
           onMode={(mode) => game?.setMode(mode)}
@@ -49,6 +59,7 @@ export default function App() {
       </div>
       <Subtitle text={subtitle.text} visible={subtitle.visible} />
       <ComparePanel stats={hud.compare} />
+      {missionOpen ? <MissionControl onClose={() => setMissionOpen(false)} /> : null}
     </div>
   );
 }

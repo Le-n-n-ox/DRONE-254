@@ -1,0 +1,347 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { missionApi, parseTargets, type ControlAction, type PlanMode } from "./client";
+import type { FieldDef, MissionStatus, MissionTotals, PlanResponse } from "./types";
+
+interface MissionControlProps {
+  onClose: () => void;
+}
+
+const MODES: Array<{ value: PlanMode; label: string }> = [
+  { value: "full_coverage", label: "Full coverage" },
+  { value: "spot_spray", label: "Spot spray" },
+  { value: "survey", label: "Survey" },
+];
+
+const TERMINAL_STATES = new Set([
+  "DONE",
+  "FAILED",
+  "ABORT_RTL",
+  "EMERGENCY_LAND",
+  "LANDING",
+]);
+
+function message(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
+export function MissionControl({ onClose }: MissionControlProps) {
+  const [fields, setFields] = useState<FieldDef[]>([]);
+  const [fieldId, setFieldId] = useState("demo");
+  const [mode, setMode] = useState<PlanMode>("full_coverage");
+  const [rate, setRate] = useState("10");
+  const [swath, setSwath] = useState("4");
+  const [speed, setSpeed] = useState("4");
+  const [targets, setTargets] = useState("");
+  const [plan, setPlan] = useState<PlanResponse | null>(null);
+  const [status, setStatus] = useState<MissionStatus | null>(null);
+  const [log, setLog] = useState<{ count: number; totals: MissionTotals | null } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const logMissionId = useRef<string | null>(null);
+
+  const active = Boolean(status?.mission_id) && !TERMINAL_STATES.has(status?.state ?? "");
+
+  const refresh = useCallback(async () => {
+    try {
+      const next = await missionApi.status();
+      setStatus(next);
+      if (next?.mission_id && next.mission_id !== logMissionId.current) {
+        logMissionId.current = next.mission_id;
+        void missionApi
+          .log(next.mission_id)
+          .then((data) => setLog({ count: data.records.length, totals: data.totals }))
+          .catch(() => {
+            /* log is optional; the status still works */
+          });
+      }
+    } catch (err) {
+      setError(message(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    void missionApi
+      .fields()
+      .then(setFields)
+      .catch(() => setError("Could not load fields from the backend."));
+  }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => {
+      void refresh();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [active, refresh]);
+
+  const handlePlan = async () => {
+    setBusy(true);
+    setError("");
+    setPlan(null);
+    try {
+      const next = await missionApi.plan({
+        field_id: fieldId,
+        mode,
+        rate_l_per_ha: Number(rate),
+        swath_m: Number(swath),
+        speed_mps: Number(speed),
+        targets: mode === "spot_spray" ? parseTargets(targets) : [],
+      });
+      setPlan(next);
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStart = async () => {
+    if (!plan) return;
+    setBusy(true);
+    setError("");
+    try {
+      await missionApi.start(plan.plan.id, plan.approval_id);
+      setPlan(null);
+      await refresh();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleControl = async (action: ControlAction) => {
+    setBusy(true);
+    setError("");
+    try {
+      await missionApi.control(action);
+      await refresh();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const telemetry = status?.telemetry ?? null;
+  const logTotals = log?.totals ?? null;
+  const finished = Boolean(status) && TERMINAL_STATES.has(status?.state ?? "");
+
+  return (
+    <div className="mission-backdrop" role="dialog" aria-label="Mission control">
+      <div className="mission-panel" id="mission-panel">
+        <div className="mission-header">
+          <h2>Mission Control</h2>
+          <button type="button" onClick={onClose} aria-label="Close mission control">
+            Close
+          </button>
+        </div>
+
+        {error ? (
+          <div className="mission-error" role="alert">
+            {error}
+          </div>
+        ) : null}
+
+        {active && status ? (
+          <>
+            <div className="mission-state">
+              <span className="mission-state-name">{status.state}</span>
+              <span className="mission-progress">
+                {Math.round(status.progress_pct ?? 0)}% of plan
+              </span>
+            </div>
+            <div className="mission-bar">
+              <div
+                className="mission-bar-fill"
+                style={{ width: `${Math.max(0, Math.min(100, status.progress_pct ?? 0))}%` }}
+              />
+            </div>
+            <div className="mission-meta">
+              <span>Field: {status.field_id ?? "-"}</span>
+              <span>Plan: {status.plan_id ?? "-"}</span>
+            </div>
+            {telemetry ? (
+              <div className="mission-telemetry">
+                <span>
+                  X {telemetry.x.toFixed(1)} Y {telemetry.y.toFixed(1)} Z {telemetry.z.toFixed(1)} m
+                </span>
+                <span>Battery {telemetry.battery_pct.toFixed(0)}%</span>
+                {telemetry.tank_l !== undefined ? <span>Tank {telemetry.tank_l.toFixed(2)} L</span> : null}
+                {telemetry.pump_on !== undefined ? (
+                  <span>Pump {telemetry.pump_on ? "ON" : "OFF"}</span>
+                ) : null}
+                {telemetry.speed_mps !== undefined ? (
+                  <span>Speed {telemetry.speed_mps.toFixed(1)} m/s</span>
+                ) : null}
+                {telemetry.link_age_s !== undefined ? (
+                  <span>Link {telemetry.link_age_s.toFixed(1)} s</span>
+                ) : null}
+              </div>
+            ) : (
+              <div className="mission-meta">Waiting for telemetry…</div>
+            )}
+            {status.totals ? (
+              <div className="mission-totals">
+                Area {status.totals.area_ha.toFixed(3)} ha · Litres{" "}
+                {status.totals.litres_l.toFixed(2)} L · Distance {status.totals.distance_m.toFixed(0)} m
+              </div>
+            ) : null}
+            <div className="mission-buttons">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleControl("pause")}
+              >
+                Pause
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleControl("resume")}
+              >
+                Resume
+              </button>
+              <button
+                type="button"
+                className="mission-danger"
+                disabled={busy}
+                onClick={() => void handleControl("stop")}
+              >
+                Stop (land)
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleControl("return-home")}
+              >
+                Return home
+              </button>
+            </div>
+            <div className="mission-log">
+              <div>
+                Log records: {log ? log.count : "…"}&nbsp;
+                {logTotals ? (
+                  <>
+                    (last totals: {logTotals.litres_l.toFixed(2)} L,{" "}
+                    {logTotals.distance_m.toFixed(0)} m)
+                  </>
+                ) : null}
+              </div>
+              {status.mission_id ? (
+                <div className="mission-links">
+                  <a href={missionApi.exportUrl(status.mission_id, "csv")}>Download CSV</a>
+                  <a href={missionApi.exportUrl(status.mission_id, "geojson")}>Download GeoJSON</a>
+                </div>
+              ) : null}
+            </div>
+          </>
+        ) : finished && status ? (
+          <>
+            <div className="mission-state">
+              <span className="mission-state-name">{status.state}</span>
+              <span className="mission-progress">Mission finished</span>
+            </div>
+            {status.totals ? (
+              <div className="mission-totals">
+                Area {status.totals.area_ha.toFixed(3)} ha · Litres{" "}
+                {status.totals.litres_l.toFixed(2)} L · Distance {status.totals.distance_m.toFixed(0)} m ·
+                Min battery {status.totals.min_battery_pct.toFixed(0)}%
+              </div>
+            ) : null}
+            <div className="mission-buttons">
+              <button
+                type="button"
+                onClick={() => {
+                  setStatus(null);
+                  setLog(null);
+                  logMissionId.current = null;
+                }}
+              >
+                New mission
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="mission-field">
+              <label htmlFor="mission-field">Field</label>
+              <select
+                id="mission-field"
+                value={fieldId}
+                onChange={(event) => setFieldId(event.target.value)}
+              >
+                {fields.map((field) => (
+                  <option key={field.id} value={field.id}>
+                    {field.name} ({field.id})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="mission-modes">
+              {MODES.map((entry) => (
+                <label key={entry.value} className="mission-mode">
+                  <input
+                    type="radio"
+                    name="mission-mode"
+                    checked={mode === entry.value}
+                    onChange={() => setMode(entry.value)}
+                  />
+                  {entry.label}
+                </label>
+              ))}
+            </div>
+            <div className="mission-inputs">
+              <label>
+                Rate L/ha
+                <input id="mission-rate" type="number" min={2} max={40} step={0.5} value={rate}
+                  onChange={(event) => setRate(event.target.value)} />
+              </label>
+              <label>
+                Swath m
+                <input id="mission-swath" type="number" min={1} max={12} step={0.5} value={swath}
+                  onChange={(event) => setSwath(event.target.value)} />
+              </label>
+              <label>
+                Speed m/s
+                <input id="mission-speed" type="number" min={1} max={10} step={0.5} value={speed}
+                  onChange={(event) => setSpeed(event.target.value)} />
+              </label>
+            </div>
+            {mode === "spot_spray" ? (
+              <label className="mission-targets">
+                Spot targets (x,y per line)
+                <textarea id="mission-targets" value={targets} rows={4}
+                  placeholder={"-20,-20\n20,-20"}
+                  onChange={(event) => setTargets(event.target.value)} />
+              </label>
+            ) : null}
+            <button type="button" id="mission-plan" disabled={busy} onClick={() => void handlePlan()}>
+              {busy ? "Planning…" : "Plan mission"}
+            </button>
+            {plan ? (
+              <div className="mission-plan">
+                <div>
+                  Waypoints: {plan.plan.waypoints.length} · Litres: {plan.plan.litres_l.toFixed(2)} L ·
+                  Distance: {plan.plan.distance_m.toFixed(0)} m · Duration:{" "}
+                  {(plan.plan.duration_s / 60).toFixed(1)} min · Refills: {plan.plan.refills}
+                </div>
+                <div className="mission-meta">
+                  Approval valid for {plan.approval_expires_in_s} s. Nothing flies until you start it.
+                </div>
+                <button type="button" id="mission-start" disabled={busy} onClick={() => void handleStart()}>
+                  {busy ? "Starting…" : "Approve and start"}
+                </button>
+              </div>
+            ) : null}
+          </>
+        )}
+
+        <div className="mission-footnote">
+          Simulation only: the backend flies its deterministic simulator, never real hardware.
+        </div>
+      </div>
+    </div>
+  );
+}
