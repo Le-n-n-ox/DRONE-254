@@ -221,7 +221,7 @@ class SimVehicle(Vehicle):
         battery_drain_pump_pct_per_s: float = 0.025,
         battery_drain_climb_pct_per_s: float = 0.050,
         battery_drain_speed_factor: float = 0.003,
-        wind: Vec2 = (0.0, 1.5),
+        wind: Vec2 = (0.0, 0.0),
         natural_gusts: bool = False,
         gust_interval_s: float = 180.0,
         gust_duration_s: float = 8.0,
@@ -644,6 +644,21 @@ class SimVehicle(Vehicle):
             return (self._wind[0] / length, self._wind[1] / length)
         return (1.0, 0.0)
 
+    def _wind_vector(self) -> Vec2:
+        """Effective wind vector: background wind plus any active gust.
+
+        The fence-drift fault is a position fault, not wind, so it is not
+        part of the reported wind.
+        """
+        wx, wy = self._wind
+        if self._active("wind_gust"):
+            params = self._faults["wind_gust"].params
+            speed = float(params.get("speed_mps", 3.0))
+            dx, dy = _parse_direction(params.get("direction"), self._default_wind_direction())
+            wx += dx * speed
+            wy += dy * speed
+        return (wx, wy)
+
     def _default_drift_direction(self) -> Vec2:
         if self._field is not None:
             centroid = polygon_centroid(self._field.boundary)
@@ -829,9 +844,8 @@ class SimVehicle(Vehicle):
             lat, lon = local_to_gps(self._x, self._y, origin_lat, origin_lon)
 
         active = sorted(name for name, fault in self._faults.items() if fault.active)
-        wind_speed = math.hypot(self._wind[0], self._wind[1])
-        if self._active("wind_gust"):
-            wind_speed += float(self._faults["wind_gust"].params.get("speed_mps", 3.0))
+        wind_x, wind_y = self._wind_vector()
+        wind_speed = math.hypot(wind_x, wind_y)
         tank_pct = 100.0 * self._tank_l / self._tank_capacity if self._tank_capacity else 0.0
         flow = self._flow if self._pump_on else 0.0
         extra: dict[str, float | bool | str] = {
@@ -842,7 +856,9 @@ class SimVehicle(Vehicle):
             "pump_commanded": self._pump_commanded,
             "faults": "|".join(active),
             "wind_speed_mps": wind_speed,
-            "wind_dir_deg": math.degrees(math.atan2(self._wind[1], self._wind[0])) % 360.0,
+            "wind_dir_deg": math.degrees(math.atan2(wind_y, wind_x)) % 360.0,
+            "wind_x_mps": wind_x,
+            "wind_y_mps": wind_y,
             "distance_m": self._distance_m,
             "litres_used_l": self._litres_used,
             "mode": self._mode,

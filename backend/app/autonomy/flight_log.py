@@ -426,6 +426,12 @@ class FlightLogWriter:
             z = base[2] if z is None else z
         payload_extra = dict(extra or {})
         payload_extra.update(kwargs)
+        # Events inherit the wind of the previous tick (like position/state
+        # above) so replay shifts event spray marks exactly like live ticks.
+        if self._last_record is not None:
+            for key in ("wind_x_mps", "wind_y_mps"):
+                if key not in payload_extra and key in self._last_record:
+                    payload_extra[key] = self._last_record[key]
         if detail is not None:
             payload_extra["detail"] = detail if isinstance(detail, str) else json.dumps(
                 detail, sort_keys=True, default=str

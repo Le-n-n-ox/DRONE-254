@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from .coverage import CoverageTracker, coverage_from_records
+from .drift import landing_position
 from .flight_log import FlightLogReader, FlightLogTotals, FlightLogWriter
 from .geo import (
     distance_point_to_polygon,
@@ -726,7 +727,11 @@ class Mission:
         self._last_pos = (tel.x, tel.y)
         self._prev_heading = float(tel.heading_deg)
         self._prev_speed = float(tel.speed_mps)
-        self._coverage.record(tel.x, tel.y, bool(post.pump_on))
+        # Coverage marks where the spray lands, which the wind shifts away
+        # from the drone; the litre split below stays drone-based (flow x time).
+        wind_x, wind_y = self._wind_vector(tel)
+        land_x, land_y = self._landing_position(tel)
+        self._coverage.record(land_x, land_y, bool(post.pump_on))
 
         resume = self._resume_point
         resume_leg = resume.leg_id if resume else self._leg_id
@@ -751,6 +756,8 @@ class Mission:
             "resume_z": rz,
             "progress_pct": self.progress_pct(),
             "armed": bool(tel.armed),
+            "wind_x_mps": wind_x,
+            "wind_y_mps": wind_y,
             "pump_commanded": bool(tel.extra.get("pump_commanded", False)),
             "faults": str(tel.extra.get("faults", "")),
             "mode": str(tel.extra.get("mode", "")),
@@ -1387,6 +1394,31 @@ class Mission:
                 return False
         return True
 
+    def _wind_vector(self, tel: Telemetry) -> tuple[float, float]:
+        """Effective wind vector from telemetry, or calm when unreported."""
+        try:
+            wx = float(tel.extra.get("wind_x_mps", 0.0))
+            wy = float(tel.extra.get("wind_y_mps", 0.0))
+        except (TypeError, ValueError):
+            return (0.0, 0.0)
+        if not math.isfinite(wx) or not math.isfinite(wy):
+            return (0.0, 0.0)
+        return (wx, wy)
+
+    def _landing_position(self, tel: Telemetry) -> tuple[float, float]:
+        """Where spray released now would land under the wind."""
+        return self._landing_for(tel.x, tel.y, tel.z, self._wind_vector(tel))
+
+    @staticmethod
+    def _landing_for(
+        x: float, y: float, z: float, wind: tuple[float, float]
+    ) -> tuple[float, float]:
+        """Where spray released at ``(x, y, z)`` lands under ``wind``."""
+        wx, wy = wind
+        if wx == 0.0 and wy == 0.0:
+            return (float(x), float(y))
+        return landing_position(float(x), float(y), max(float(z), 0.0), wx, wy)
+
     def _spray_position_ok(self, tel: Telemetry) -> bool:
         """True when the drone's actual position allows spraying.
 
@@ -1395,13 +1427,24 @@ class Mission:
         the pump off before the drone leaves the field or enters a zone.  Both
         must also clear a small margin from the boundary and the zones, so a
         hover with residual outward velocity cannot carry a live pump outside.
+
+        The same margin gates the spray's landing patch, current and
+        predicted: when the wind would carry the spray outside the field or
+        into a no-spray zone, the pump stays off even though the drone itself
+        is legal.  The predicted landing matters because the pump actuator
+        lags one tick behind the command.
         """
+        wind = self._wind_vector(tel)
         if not self._position_with_margin((tel.x, tel.y)):
             return False
         if self._last_pos is not None:
             nxt = (2.0 * tel.x - self._last_pos[0], 2.0 * tel.y - self._last_pos[1])
             if not self._position_with_margin(nxt):
                 return False
+            if not self._position_with_margin(self._landing_for(nxt[0], nxt[1], tel.z, wind)):
+                return False
+        if not self._position_with_margin(self._landing_for(tel.x, tel.y, tel.z, wind)):
+            return False
         if not (self.spray_height_min_m <= tel.z <= self.spray_height_max_m):
             return False
         tank = self._tank_l(tel)
@@ -2137,7 +2180,7 @@ class Mission:
         )
         if state == MissionState.PAUSED.value:
             mission.state = MissionState.PAUSED
-            mission._paused_from = MissionState(str(record.get("state") or MissionState.TRANSIT.value))
+            mission._paused_from = cls._restore_paused_from(reader.records, mission)
             mission._pause_kind = "restart"
             mission._pause_since = float(record.get("t", 0.0))
             mission._message = "resumed from log (PAUSED)"
@@ -2156,6 +2199,34 @@ class Mission:
             mission._message = f"log ended in {state}"
         mission._emit("restored_from_log", state=mission.state.value, t=float(record.get("t", 0.0)))
         return mission
+
+    @staticmethod
+    def _restore_paused_from(records: list[dict[str, Any]], mission: "Mission") -> MissionState:
+        """Pre-pause state for a restart: the last pausable logged state.
+
+        The last record's own state is PAUSED when the restart interrupted a
+        pause, which would wedge resume() (PAUSED -> PAUSED is illegal), so
+        walk back past the PAUSED tail.  When no pausable state was ever
+        logged (paused before launch), derive one: preflight checks run again
+        before takeoff, otherwise the current leg decides spray vs transit.
+        """
+        for rec in reversed(records):
+            name = str(rec.get("state") or "")
+            if name == MissionState.PAUSED.value:
+                continue
+            try:
+                candidate = MissionState(name)
+            except ValueError:
+                continue
+            if candidate in PAUSABLE_STATES:
+                return candidate
+            return MissionState.TRANSIT
+        if not mission._launched and mission._wp_index == 0:
+            return MissionState.PREFLIGHT
+        wps = mission.plan.waypoints
+        if 0 <= mission._wp_index < len(wps) and wps[mission._wp_index].spray:
+            return MissionState.SPRAYING
+        return MissionState.TRANSIT
 
 
 class VirtualClock:

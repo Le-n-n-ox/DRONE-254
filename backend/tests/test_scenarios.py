@@ -1,10 +1,9 @@
 """The 15 brief scenario tests (HERMES_AUTONOMY_PROMPT.md section 9).
 
-Scenarios 1-14 are here; scenario 15 (drift) comes with the drift physics in
-step 3.  Every scenario flies on the virtual clock with a fixed seed and
-measures coverage with the shared helper.  Full-size flights (1 ha, swarm)
-run once each; fault scenarios fly the small field, where fault behavior is
-identical and each flight costs about a second.
+Every scenario flies on the virtual clock with a fixed seed and measures
+coverage with the shared helper.  Full-size flights (1 ha, swarm) run once
+each; fault scenarios fly the small field, where fault behavior is identical
+and each flight costs about a second.
 """
 from __future__ import annotations
 
@@ -509,3 +508,22 @@ def test_scenario_14_same_seed_identical_logs() -> None:
     second = fly_mission(small_plan(), 10.0, DT, seed=14)
     assert first.mission.log.records == second.mission.log.records
     assert first.status == second.status
+
+
+# ---------------------------------------------------------------------------
+# Scenario 15: steady crosswind (spray drift)
+# ---------------------------------------------------------------------------
+def test_scenario_15_crosswind_drift() -> None:
+    windy = fly_mission(small_plan(), 10.0, DT, seed=15, wind=(0.0, 4.0))
+    assert windy.status.state == State.DONE.value
+    assert windy.status.outcome == "completed"
+    # The upwind strip drifts uncovered, but the mission still covers the
+    # field and the landing patch never leaves it.
+    assert windy.coverage.coverage_pct >= 90.0
+    assert windy.coverage.pump_ticks_outside_field == 0
+    assert windy.coverage.pump_ticks_in_no_spray_zone == 0
+    split = windy.mission.log.zone_totals()
+    assert split["litres_outside_field_l"] == 0.0
+    assert split["litres_in_no_spray_zone_l"] == 0.0
+    assert _home_distance_m(windy.mission) <= 15.0
+    assert windy.vehicle.armed is False

@@ -365,3 +365,48 @@ def test_refused_start_does_not_consume_approval() -> None:
         timeout_s=90,
     ), "second mission did not finish after STOP"
     assert wait_until(lambda: api_module._RUNNER.mission is None, timeout_s=20)
+
+# ---------------------------------------------------------------------------
+# Round-2 step 3: restart while the mission is PAUSED
+# ---------------------------------------------------------------------------
+def test_restart_while_paused_resumes_and_completes(tmp_path) -> None:
+    """A restart from a log whose last state is PAUSED must resume, not wedge.
+
+    resume_from_log used the last record state (PAUSED) as the resume target,
+    so resume() raised IllegalTransition (PAUSED -> PAUSED).  The pre-pause
+    state comes from the last non-PAUSED record instead.
+    """
+    plan = small_plan()
+    log_path = str(tmp_path / "paused-restart.jsonl")
+    vehicle = SimVehicle(field=plan.field, tank_capacity_l=10.0, tank_l=10.0)
+    asyncio.run(vehicle.connect())
+    mission = Mission(plan, vehicle, VirtualClock(0), log=log_path)
+    mission.start()
+    assert tick_until(
+        mission,
+        lambda: mission.state == MissionState.SPRAYING and vehicle.pump_on,
+        6000,
+    ), "mission never started spraying"
+    mission.pause()
+    assert mission.state == MissionState.PAUSED
+    for _ in range(20):
+        mission.tick(FIXTURE_DT)
+    assert mission.log.records[-1].get("state") == MissionState.PAUSED.value
+    mission.close()  # the "restart": everything in memory is dropped
+
+    vehicle2 = SimVehicle(field=plan.field, tank_capacity_l=10.0, tank_l=10.0)
+    asyncio.run(vehicle2.connect())
+    resumed = Mission.resume_from_log(plan, vehicle2, log_path)
+    try:
+        assert resumed.state == MissionState.PAUSED
+        resumed.resume()  # must not raise
+        assert resumed.state == MissionState.SPRAYING
+        ticks = 0
+        while resumed.state not in (MissionState.DONE, MissionState.FAILED) and ticks < 100000:
+            resumed.tick(FIXTURE_DT)
+            ticks += 1
+        assert resumed.state == MissionState.DONE
+        assert resumed.status().outcome == "completed"
+        assert resumed.coverage.coverage_pct >= 98.0
+    finally:
+        resumed.close()

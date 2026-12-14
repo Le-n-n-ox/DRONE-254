@@ -105,6 +105,7 @@ def fly_mission(
     battery_start_pct: float = 100.0,
     max_ticks: int = MAX_TICKS,
     hook: Any | None = None,
+    wind: tuple[float, float] | None = None,
 ) -> FlownMission:
     """Fly *plan* to DONE/FAILED on the virtual clock and return the result."""
     vehicle = SimVehicle(
@@ -113,6 +114,7 @@ def fly_mission(
         tank_l=tank_l,
         seed=seed,
         battery_start_pct=battery_start_pct,
+        wind=(0.0, 0.0) if wind is None else wind,
     )
     asyncio.run(vehicle.connect())
     mission = Mission(plan, vehicle, VirtualClock(0), log=None)

@@ -32,6 +32,7 @@ import math
 from collections import deque
 from typing import Any, Iterable, Mapping
 
+from .drift import landing_position
 from .geo import point_in_polygon, polygon_bounds
 from .models import FieldDef
 
@@ -391,7 +392,10 @@ def coverage_from_records(
     """Replay flight-log records (``x``/``y``/``pump``) into a tracker.
 
     Used by the report, the log reader and tests so post-flight analysis uses
-    exactly the same grid as the live mission.
+    exactly the same grid as the live mission.  Records carrying a wind
+    vector (``wind_x_mps``/``wind_y_mps``) replay at the wind-shifted landing
+    patch, exactly like the live tracker; records without one (old logs)
+    replay at the drone position, as before.
     """
     tracker = CoverageTracker(field, cell_size_m=cell_size_m, swath_m=swath_m)
     for rec in records:
@@ -403,5 +407,20 @@ def coverage_from_records(
         pump = rec.get("pump", False)
         if isinstance(pump, str):
             pump = pump.strip().lower() in {"1", "true", "yes", "on"}
-        tracker.record(x, y, bool(pump))
+        tracker.record(*_landing_of(rec, x, y), bool(pump))
     return tracker
+
+
+def _landing_of(rec: Mapping[str, Any], x: float, y: float) -> tuple[float, float]:
+    """Wind-shifted landing patch for one record (drone pos when calm)."""
+    try:
+        wx = float(rec.get("wind_x_mps", 0.0))
+        wy = float(rec.get("wind_y_mps", 0.0))
+        z = float(rec.get("z", 0.0))
+    except (TypeError, ValueError):
+        return (x, y)
+    if not math.isfinite(wx) or not math.isfinite(wy) or not math.isfinite(z):
+        return (x, y)
+    if wx == 0.0 and wy == 0.0:
+        return (x, y)
+    return landing_position(x, y, max(z, 0.0), wx, wy)
