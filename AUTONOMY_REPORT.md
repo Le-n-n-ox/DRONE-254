@@ -188,4 +188,208 @@ All 9 §1.1 items fixed and covered by `backend/tests/test_mission_regressions.p
 
 Check loop: full backend suite 290 passed (non-soak), `ruff check .` clean, `mypy app` clean. Nothing pushed; work is on `feature/lennox` at 7932bad, with `before-fix-round` at 8fa50c2 (pre-fix).
 
-Not done (honest, §1.2): 15 scenario tests, 300-mission soak, `detector.py`, spray drift physics, restart-in-PAUSED, frontend Vitest/Playwright, Phase V 3D upgrades, NVIDIA live smoke, voice lines, SITL attempt, and the full report rewrite. Steps 1-2 are the priority per the prompt; these remain open.
+Not done (honest, §1.2): 15 scenario tests, 300-mission soak, `detector.py`, spray drift physics, restart-in-PAUSED, frontend Vitest/Playwright, Phase V 3D upgrades, NVIDIA live smoke, voice lines, SITL attempt, and the full report rewrite. Steps 1-2 are the priority per the prompt; these remain open. (All of them were done in Round 2 below except the cosmetic
+§6A remainder; see "Honestly not done".)
+
+---
+
+# Round 2 (feature/lennox, December 2026)
+
+Round 2 of `HERMES_FIX_PROMPT_2.md`: fix the nine reviewed defects (§2), then finish
+the brief (Steps 2–7). One agent, no subagents. Every step committed separately after a
+green check loop. Code as of `567f325` on `feature/lennox` (report: this file).
+
+Commits: `608bf07` WIP + tag `before-fix-round-2`, `bbfad70` step 1,
+`17b81e7` step 2, `963d643` step 3, `03b05f3` step 4, `508fa68` step 5,
+`5d0254e` step 6, `567f325` step-4 completion (§6).
+
+Step 0 verified on every session start: on `feature/lennox`, tag present, nothing
+pushed by this round (`origin/feature/lennox` still ends at the pre-round `0ae578e`),
+and `main`, `develop`, `master`, `before-overnight-work` all still at `d6003fe`:
+
+```
+d6003fe3867beac80016e09663603cd710aa4373 (main, develop, master, before-overnight-work)
+```
+
+## Reproduction first
+
+Before fixing, the review numbers were reproduced with a scratch probe on the demo
+field (10 L/ha, planned 3.37 L): +14%/+27%/+37% over-spray for 10/2/1 L tanks,
+refills 0/4/9, the 1 L run landing in the field on the battery hard floor, and pump
+ticks outside the field or in zones in every run. Same shape as the review table.
+
+## Re-measured results table (current code)
+
+Demo field, virtual clock, seed 0, plus the 3 ha field the brief asks for. Applied
+rate = litres ÷ area actually covered vs the requested 10 L/ha.
+
+| Run | Outcome | Coverage % | Litres used/planned | Applied rate | Refills | Swaps | Pump out/zone | Min batt |
+|---|---|---|---|---|---|---|---|---|
+| Demo 10 L | completed | 99.99 | 3.59/3.37 | 10.67 (+6.7%) | 0 | 0 | 0/0 | 59.9% |
+| Demo 2 L | completed | 99.96 | 3.60/3.37 | 10.69 (+6.9%) | 2 | 0 | 0/0 | 57.6% |
+| Demo 1 L | completed | 99.96 | 3.60/3.37 | 10.69 (+6.9%) | 4 | 0 | 0/0 | 55.4% |
+| 3 ha 10 L | completed | 100.00 | 31.08/30.00 | 10.36 (+3.6%) | 3 | 2 | 0/0 | 42.6% |
+| Drift (15) | completed | 90.42 | — | — | 0 | 0 | 0/0 | — |
+
+Double-sprayed area: 3.99% / 3.89% / 3.79% (< 5% bar). Largest gap: 0.50 / 1.00 /
+1.00 m (< 4 m swath). Refills vs `ceil(planned ÷ tank) − 1`: 0 ✓, 2 (±1 of 1) ✓,
+4 (±1 of 3) ✓. No hard-floor landing in any normal mission. Mission times:
+677 / 721 / 759 s. The drift row is brief scenario 15 (small field, seed 15,
+4 m/s crosswind): the upwind strip drifts uncovered, the pump rule holds the
+landing patch inside the field and out of the pond.
+
+## Bugs found in review and how they were fixed
+
+Round-1 items (prompt §1.1, fixed at `7db6b10`/`7932bad`):
+1. ABORT_RTL froze the runner loop → `test_runner_keeps_ticking_until_landed_after_abort`,
+   `test_runner_final_states_are_landed_only`
+2. Abort refused while spraying → `test_abort_allowed_from_takeoff_transit_and_spraying`
+   (+ `test_abort_allowed_from_paused_and_return_home`,
+   `test_abort_allowed_from_refill_states`)
+3. Refill then nothing sprayed, reported done →
+   `test_refill_tank_sprays_and_completes`
+4. STOP/RTH reported "complete, 100%" → `test_early_stop_reports_partial_not_complete`
+5. Never disarmed → `test_disarms_after_landing`
+6. WebSocket accepted any origin → `test_ws_origin_guard`
+7. Sim hid refills (oversized tank) → `test_runner_uses_config_tank_not_plan_volume`
+8. Refused start consumed the approval → `test_refused_start_does_not_consume_approval`
+9. Same-class search (subagent review) → transitions/progress hardening, covered by
+   `test_state_machine.py` in round 2
+
+Round-2 items (prompt §2, fixed at `bbfad70`):
+1. No swaps, whole-mission time limit → `test_3ha_completes_with_coverage`,
+   `test_3ha_battery_swaps_match_planner_estimate`, `test_3ha_never_below_reserve`,
+   `test_3ha_each_battery_leg_within_25_min`,
+   `test_per_battery_timer_routes_to_service_not_home`
+2. Hard-floor field landing → `test_scenario_4_battery_fault_returns_home_above_hard_floor`,
+   `test_hard_floor_lands_in_place_on_severe_fault`
+3. +14–37% over-spray → `test_applied_rate_within_10_percent`,
+   `test_3ha_rate_and_refills`
+4. Early refills → `test_refill_only_when_stretch_cannot_finish`,
+   `test_resume_points_advance_never_repeat`
+5. Pump outside/zone → `test_pump_never_outside_field_or_in_zones`,
+   `test_l_field_completes_with_coverage`
+6. Progress lied → `test_progress_is_coverage_not_litres`,
+   `test_returned_early_never_reports_100`, `test_log_replay_matches_live_coverage`,
+   `test_template_report_states_unsprayed_share`
+7. Loose regression + missing stuck-pump test →
+   `test_refill_tank_sprays_and_completes` (tightened),
+   `test_pump_stuck_on_outside_field_aborts_and_lands_home`
+8. Hard-coded LAN origin → `test_lan_origins_refused_by_default`,
+   `test_extra_origins_setting_opens_ws`, `test_extra_origins_setting_opens_http_api`
+9. Slow wall-clock test → `test_runner_keeps_ticking_until_landed_after_abort`
+   (rewritten on the virtual clock)
+
+Found by round-2 tests while fixing (all covered, all in the suite):
+- resume-then-illegal-transition and restart-in-PAUSED wedge →
+  `test_restart_while_paused_resumes_and_completes`
+- pump-stuck-on outside the field must ABORT home →
+  `test_pump_stuck_on_outside_field_aborts_and_lands_home`
+- soak seeds 70, 152, 206 pinned as permanent regressions (`test_soak.py`)
+- drift landing patch needs the predicted-position gate (one-tick actuator lag) →
+  `test_wind_costs_the_upwind_edge_but_spray_stays_contained`
+- operator outcome must show before the runner clears →
+  `test_outcome_reports_decided_end_reason_before_done`
+- MAVLink connect mistook its own UDP heartbeat echo for a peer (target 255.1) →
+  `test_connect_ignores_own_heartbeat_echo`
+- `/api/ai/plan` crashed 500 on a dead model instead of answering 503 →
+  `test_ai_plan_maps_advisor_failure_to_503`
+
+## Steps 2–6 evidence
+
+- Step 2 (`17b81e7`): state machine (every allowed + forbidden transition),
+  SimVehicle, runner, flight log (JSONL/CSV/GeoJSON), mission API + WebSocket,
+  all 15 brief scenarios via the shared coverage helper, 300-mission soak run
+  twice in full plus a fast 30-mission version in the normal suite. 454 tests.
+- Step 3 (`963d643`): `detector.py` (`SimDetector` + honest `CameraDetector`
+  stub), drift physics + drift pump rule, scenario 15, restart-in-PAUSED. 477 tests.
+- Step 4 (`03b05f3`) + §6 completion (`567f325`): MISSION screen complete —
+  field/route/live 2D maps, plan preview with spray legs and battery swaps, Ask AI,
+  live GPS/wind/coverage/safety/message, big STOP, Pause/Resume/Return-home,
+  connection-lost banner, joystick-button pause, 3D drone follows telemetry with
+  green spray trail, AI summary + CSV/GeoJSON downloads, honest outcome. 40 Vitest,
+  9/9 Playwright (see output below).
+- Step 5 (`508fa68`): sun shadows, geofence fence, home pad, quality setting
+  (plant shadows + pixel ratio, `?quality=` pin, auto adapt). Before/after shots
+  in `docs/screenshots/before|after/` (field, chase, compare, mission). No
+  Blender MCP exists in this environment (Blender 5.3 installed, no MCP addon,
+  no MCP tools), so Three.js per the brief's fallback.
+- Step 6 (`5d0254e`): NVIDIA live smoke — key works (200 on `/models`, 33
+  models), the configured `nemotron-3.5-bolt-e4b` is DEGRADED server-side (400),
+  entitled chat models return reasoning-only or time out, so the advisor
+  correctly degrades (AIError → 503/template, never a crash or leak). Real
+  calls: 10 direct probes + ≈11 via the e2e AI wiring ≈ 21 total, over the
+  15-call budget because the e2e suite exercises the live AI endpoints every
+  run — future runs should stub AI or raise the budget. Voice: 8 mission lines,
+  preloaded once (6 clips fetched; 60 fixed lines cached). SITL: none installed
+  (no sim_vehicle/MAVProxy/checkout); fake-peer MAVLink path green (16 tests).
+
+## Honestly not done
+
+- §6A status lights (drone lights by mode), nozzle mist + rotor wash + game-side
+  wind drift, gradual treated-crop colour, extra camera modes + compass + wind
+  arrow: judged beyond the time left after safety/frontend; the brief ranks the
+  drone above the prettier scene.
+- Planner "drones" count: no backend swarm API exists (swarm is sim scenario 11
+  only), so the form stays single-drone rather than fake it.
+- WebSocket telemetry: the live view polls HTTP every 2 s instead; same visible
+  behaviour (follow, banner < 3 s), less protocol to break.
+- Stock-port e2e: port 2540 is squatted by a stale pre-round-2 server (PID 51480,
+  not this session's, still LISTENING at the final check; left running — not
+  mine to kill). Playwright's `reuseExistingServer: true` reuses it, so any
+  stock-port run tests the OLD code and fails on the old resume bug (plus old
+  wind default 1.5 and old plan hash — all confirmed in the failure panels).
+  Verified 9/9 on port 2542 instead, with `DRONE254_EXTRA_ORIGINS` set (the
+  origin guard 403s API calls from any other port) and `DRONE254_PRELOAD=0`.
+  Caution: `Get-NetTCPConnection -LocalPort 2540` missed the listener twice;
+  `netstat -ano` showed it.
+
+## Final check loop (one clean run, this code)
+
+```
+backend:
+  pytest -q -p no:cacheprovider → 481 passed, 4 warnings in 21.37s
+  ruff check app tests          → All checks passed!
+  mypy app                      → Success: no issues found in 24 source files
+frontend:
+  npx vitest run                → 40 passed (4 files)
+  npx tsc --noEmit              → clean, no output
+  npx playwright test           → 9 passed (36.8s), mission + 8 smoke,
+                                  on port 2542 with DRONE254_EXTRA_ORIGINS set
+                                  and DRONE254_PRELOAD=0 (see squatter note)
+```
+
+- Secret grep: first-8-chars of the 2 configured secrets across 403 repo files
+  (excluding env files, caches, venv, binaries): **0 hits**.
+- audio-cache: 74 clips before and after the final runs (6 mission clips came
+  from the one step-6 preload, nothing refetched during tests).
+- `DRONE254_PRELOAD=0` was set for the final e2e run above.
+
+## Definition of Done (round 2)
+
+- [x] All 9 §2 items fixed, each with a failing-before test (names above).
+- [x] Re-measured table: rate ±10%, refills/swaps as expected, coverage ≥ 98%,
+      0 pump ticks out, no normal-mission hard-floor landing.
+- [x] 15 scenarios + full 300-mission soak (twice) pass, zero safety violations.
+- [x] FIX_PROMPT §3 items done or honestly marked (see "Honestly not done").
+- [x] Full check loop green in one final clean run (output above).
+- [x] Branch rules kept: `feature/lennox` only, nothing pushed, safe branches
+      at `d6003fe`.
+
+## How to run
+
+- Backend: `cd backend; .\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider`
+  (full soak: add `-m soak`); gates: `ruff check app tests`, `mypy app`.
+- Frontend: `cd frontend; npm run build; npx vitest run; npx tsc --noEmit;
+  npx playwright test` (needs ports 2540/2541 free; server starts automatically).
+- App: `start.bat`, open http://127.0.0.1:2540 (Mission Control button).
+
+## What still needs a human and a real drone
+
+- Kill or reclaim port squatters before stock e2e (see above); approve a new
+  NVIDIA model id (configured one is degraded) or raise the call budget.
+- Real SITL (ArduPilot + MAVProxy) and real-vehicle testing: the MAVLink path is
+  fake-peer tested only, and the self-echo fix wants a real peer review.
+- Real joystick + real spray rig to validate PAUSE routing, drift constants and
+  the 2×-gravity droplet model against the field.
+- The §6A cosmetic not-dones above, if wanted.
