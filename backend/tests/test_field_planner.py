@@ -39,22 +39,30 @@ def _sprayable_cells(field, cell: float = CELL) -> set[tuple[int, int]]:
     return cells
 
 
-def _sprayed_cells(plan, field, cell: float = CELL) -> set[tuple[int, int]]:
+def _sprayed_cells(
+    plan,
+    field,
+    cell: float = CELL,
+    sprayable: set[tuple[int, int]] | None = None,
+) -> set[tuple[int, int]]:
     xs = [p[0] for p in field.boundary]
     ys = [p[1] for p in field.boundary]
     minx, miny = min(xs), min(ys)
-    sprayable = _sprayable_cells(field, cell)
+    if sprayable is None:
+        sprayable = _sprayable_cells(field, cell)
+    nx = max(ix for ix, _ in sprayable) + 1
+    ny = max(iy for _, iy in sprayable) + 1
     radius = plan.swath_m / 2.0
     sprayed: set[tuple[int, int]] = set()
     for wp in plan.waypoints:
         if not wp.spray:
             continue
         ix0 = max(0, int((wp.x - radius - minx) / cell))
-        ix1 = int((wp.x + radius - minx) / cell) + 1
+        ix1 = min(nx, int((wp.x + radius - minx) / cell) + 1)
         iy0 = max(0, int((wp.y - radius - miny) / cell))
-        iy1 = int((wp.y + radius - miny) / cell) + 1
-        for ix in range(ix0, min(ix1, len({c[0] for c in sprayable}) + 1)):
-            for iy in range(iy0, min(iy1, len({c[1] for c in sprayable}) + 1)):
+        iy1 = min(ny, int((wp.y + radius - miny) / cell) + 1)
+        for ix in range(ix0, ix1):
+            for iy in range(iy0, iy1):
                 if (ix, iy) not in sprayable:
                     continue
                 x = minx + (ix + 0.5) * cell
@@ -215,3 +223,33 @@ def test_survey_has_no_spray_legs() -> None:
     assert plan.waypoints
     assert not any(wp.spray for wp in plan.waypoints)
     assert plan.litres_l == 0
+
+
+# ---------------------------------------------------------------------------
+# Property test: random rectangular fields still get >= 98% coverage
+# ---------------------------------------------------------------------------
+from hypothesis import given, settings, strategies as st  # noqa: E402
+
+from app.autonomy.models import FieldDef  # noqa: E402
+
+
+@given(
+    width=st.floats(min_value=30, max_value=80, allow_nan=False, allow_infinity=False),
+    height=st.floats(min_value=30, max_value=80, allow_nan=False, allow_infinity=False),
+)
+@settings(max_examples=15, deadline=None)
+def test_full_coverage_random_rectangles(width: float, height: float) -> None:
+    field = FieldDef(
+        id="random",
+        boundary=[(0.0, 0.0), (width, 0.0), (width, height), (0.0, height)],
+        home=(width / 4.0, height / 4.0),
+    )
+    plan = plan_full_coverage(field, rate_l_per_ha=10.0, swath_m=4.0, speed_mps=4.0)
+    cells = _sprayable_cells(field)
+    total = len(cells)
+    sprayed = _sprayed_cells(plan, field, sprayable=cells)
+    assert total > 500
+    assert len(sprayed) / total >= 0.98
+    for wp in plan.waypoints:
+        if wp.spray:
+            assert point_in_polygon((wp.x, wp.y), field.boundary)
