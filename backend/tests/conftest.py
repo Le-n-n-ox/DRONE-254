@@ -179,3 +179,19 @@ def flown_3ha() -> FlownMission:
     # double-spraying, pump containment) are wide enough that the coarser tick
     # still passes every assertion (verified).
     return fly_mission(plan, 10.0, dt=0.2)
+
+
+@pytest.fixture(autouse=True)
+def mission_registry_hygiene():
+    """Clear stale single-mission registrations after each test.
+
+    The registry is process-global, so a mission a test abandons mid-flight
+    (e.g. an abort-behavior test that never lands) would fail the next
+    mission on that vehicle with a spurious "another mission" preflight
+    failure.  Tests still close their own missions (explicit finally blocks);
+    this is the backstop that keeps one test from poisoning its worker.
+    """
+    from app.autonomy.mission import _ACTIVE_MISSIONS
+
+    yield
+    _ACTIVE_MISSIONS.clear()

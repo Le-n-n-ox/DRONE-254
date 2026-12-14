@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from app.autonomy.flight_log import MISSIONS_DIR
-from app.autonomy.mission import Mission, MissionState, MissionStatus
+from app.autonomy.mission import IllegalTransition, Mission, MissionState, MissionStatus
 from app.autonomy.models import MissionPlan
 from app.autonomy.vehicle import SimVehicle, Vehicle
 
@@ -69,6 +69,19 @@ def _emit(on_event: OnEvent | None, kind: str, payload: dict[str, Any]) -> None:
 TickHook = Callable[[Mission], None]
 
 
+def _request_home_or_land(mission: Mission) -> None:
+    """Ask the mission to come home; land in place when it cannot divert.
+
+    The transition table refuses RETURN_HOME before takeoff and while
+    landing, so a bare ``return_home()`` would raise there.  Stopping must
+    never raise: fall back to ``stop()`` (a no-op when already landing).
+    """
+    try:
+        mission.return_home()
+    except IllegalTransition:
+        mission.stop()
+
+
 def run_mission(
     plan: MissionPlan,
     vehicle: Vehicle,
@@ -90,23 +103,32 @@ def run_mission(
     mission = Mission(plan, vehicle, clock=clock, log=log, on_event=None)
     mission.start()
     _emit(on_event, "mission_started", {"mission_id": mission.mission_id, "plan_id": plan.id})
-    while mission.state not in FINAL_STATES:
-        if stop_event is not None and stop_event.is_set():
-            mission.return_home()
-            break
-        mission.tick(tick_s)
-        if tick_hook is not None:
-            tick_hook(mission)
-        _emit(
-            on_event,
-            "tick",
-            {
-                "mission_id": mission.mission_id,
-                "state": mission.state.value,
-                "progress_pct": mission.status().progress_pct,
-            },
-        )
-    mission.cleanup()
+    stop_requested = False
+    try:
+        while mission.state not in FINAL_STATES:
+            if stop_event is not None and stop_event.is_set() and not stop_requested:
+                _request_home_or_land(mission)
+                stop_requested = True
+            mission.tick(tick_s)
+            if tick_hook is not None:
+                tick_hook(mission)
+            _emit(
+                on_event,
+                "tick",
+                {
+                    "mission_id": mission.mission_id,
+                    "state": mission.state.value,
+                    "progress_pct": mission.status().progress_pct,
+                },
+            )
+        mission.cleanup()
+    finally:
+        # Terminal missions already unregistered in _set_state; this covers a
+        # mid-flight exception, and closes the log either way.
+        try:
+            mission.close()
+        except Exception:  # noqa: BLE001 - best effort shutdown
+            pass
     _emit(on_event, "mission_finished", {"mission_id": mission.mission_id, "state": mission.state.value})
     try:
         disconnect = getattr(vehicle, "disconnect", None)
@@ -178,7 +200,6 @@ class MissionRunner:
             return mission.status()
 
     def _run_loop(self, mission: Mission, on_event: OnEvent | None) -> None:
-        delay = TICK_S / self._speed
         try:
             while mission.state not in FINAL_STATES and not self._stop.is_set():
                 mission.tick(TICK_S)
@@ -191,7 +212,9 @@ class MissionRunner:
                         "progress_pct": mission.status().progress_pct,
                     },
                 )
-                self._stop.wait(delay)
+                # Re-read every iteration: tests (and demos) adjust _speed on
+                # a running loop, and a snapshot delay would ignore that.
+                self._stop.wait(TICK_S / max(0.1, self._speed))
         except Exception as exc:  # noqa: BLE001 - surface as a failed mission
             logging.getLogger("drone254.runner").exception("mission loop failed: %s", exc)
             mission.cleanup()
@@ -203,6 +226,13 @@ class MissionRunner:
                     self._vehicle = None
             try:
                 mission.cleanup()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                # Unregister (a shutdown mid-flight never reached a terminal
+                # state, which is the usual unregister point) and close the
+                # log.  After cleanup: cleanup can log via return_home().
+                mission.close()
             except Exception:  # noqa: BLE001
                 pass
             try:
@@ -228,19 +258,28 @@ class MissionRunner:
             if mode == "stop":
                 mission.stop()
             else:
-                mission.return_home()
+                _request_home_or_land(mission)
         return mission.status()
 
     def shutdown(self) -> MissionStatus | None:
-        """Hard stop: halt the loop and return home (used on server shutdown)."""
+        """Hard stop: halt the loop and return home (used on server shutdown).
+
+        Waits for the loop thread to exit, so the mission is unregistered and
+        its vehicle disconnected before this returns (a prompt restart after
+        a bare stop flag would otherwise trip the single-mission check).
+        """
         with self._lock:
             mission = self._mission
+            thread = self._thread
             if mission is None:
                 return None
         self._stop.set()
         if mission.state not in FINAL_STATES:
-            mission.return_home()
-        return mission.status()
+            _request_home_or_land(mission)
+        status = mission.status()
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=30.0)
+        return status
 
     def reset(self) -> None:
         """Forget the current mission (after it is terminal)."""

@@ -33,6 +33,14 @@ def _expected_refills(flown: FlownMission, tank_l: float) -> int:
 # ---------------------------------------------------------------------------
 # Item 1: battery swaps + per-battery 25-minute limit (3 ha field, 10 L tank)
 # ---------------------------------------------------------------------------
+# Shared-fixture tests carry an xdist group so each full mission flies once
+# (see pyproject.toml); the small-field fault flights stay ungrouped.
+_DEMO = pytest.mark.xdist_group("demo")
+_HA3 = pytest.mark.xdist_group("ha3")
+_LFIELD = pytest.mark.xdist_group("lfield")
+
+
+@_HA3
 def test_3ha_completes_with_coverage(flown_3ha: FlownMission) -> None:
     assert flown_3ha.status.state == MissionState.DONE.value
     assert flown_3ha.status.outcome == "completed"
@@ -40,17 +48,20 @@ def test_3ha_completes_with_coverage(flown_3ha: FlownMission) -> None:
     assert flown_3ha.coverage.largest_gap_m() < 4.0
 
 
+@_HA3
 def test_3ha_battery_swaps_match_planner_estimate(flown_3ha: FlownMission) -> None:
     swaps = flown_3ha.status.totals.battery_swaps
     assert swaps >= 1, "a 3 ha mission cannot fly on one battery"
     assert abs(swaps - flown_3ha.plan.battery_swaps) <= 1
 
 
+@_HA3
 def test_3ha_never_below_reserve(flown_3ha: FlownMission) -> None:
     assert flown_3ha.min_battery_pct >= 30.0
     assert flown_3ha.status.totals.min_battery_pct >= 30.0
 
 
+@_HA3
 def test_3ha_each_battery_leg_within_25_min(flown_3ha: FlownMission) -> None:
     records = flown_3ha.mission.log.records
     swap_times = [0.0]
@@ -83,6 +94,7 @@ def test_per_battery_timer_routes_to_service_not_home() -> None:
 # ---------------------------------------------------------------------------
 # Item 2: reserve rule from distance home + margin (scenario 4)
 # ---------------------------------------------------------------------------
+@_DEMO
 def test_scenario_4_battery_fault_returns_home_above_hard_floor(
     flown_demo_10l: FlownMission,
 ) -> None:
@@ -143,6 +155,7 @@ def test_hard_floor_lands_in_place_on_severe_fault() -> None:
 # ---------------------------------------------------------------------------
 # Items 3+4: applied rate, double-spraying, refill counts
 # ---------------------------------------------------------------------------
+@_DEMO
 @pytest.mark.parametrize("tank_l", [10.0, 2.0, 1.0])
 def test_applied_rate_within_10_percent(tank_l: float, request: pytest.FixtureRequest) -> None:
     flown: FlownMission = request.getfixturevalue(f"flown_demo_{int(tank_l)}l")
@@ -153,6 +166,7 @@ def test_applied_rate_within_10_percent(tank_l: float, request: pytest.FixtureRe
     assert abs(flown.status.totals.refills - expected) <= 1
 
 
+@_HA3
 def test_3ha_rate_and_refills(flown_3ha: FlownMission) -> None:
     rate = _applied_rate_l_per_ha(flown_3ha)
     assert abs(rate - 10.0) / 10.0 <= 0.10, f"3 ha applied {rate:.2f} L/ha"
@@ -161,6 +175,7 @@ def test_3ha_rate_and_refills(flown_3ha: FlownMission) -> None:
     assert abs(flown_3ha.status.totals.refills - expected) <= 1
 
 
+@_DEMO
 def test_refill_only_when_stretch_cannot_finish(flown_demo_2l: FlownMission) -> None:
     """The first service on a 2 L tank happens after most of the tank is used,
     not at a fixed early reserve: the log's first resume point must show more
@@ -173,6 +188,7 @@ def test_refill_only_when_stretch_cannot_finish(flown_demo_2l: FlownMission) -> 
     assert first_litres > 1.0, f"refilled too early after {first_litres:.2f} L of a 2 L tank"
 
 
+@_DEMO
 def test_resume_points_advance_never_repeat(flown_demo_1l: FlownMission) -> None:
     """Every service stop saves a fresh resume point further along the plan;
     a stale reused point would re-spray finished rows."""
@@ -188,22 +204,29 @@ def test_resume_points_advance_never_repeat(flown_demo_1l: FlownMission) -> None
 # ---------------------------------------------------------------------------
 # Item 5: pump containment (0 ticks outside / in zones)
 # ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "fixture_name",
+    [
+        pytest.param("flown_demo_10l", marks=pytest.mark.xdist_group("demo")),
+        pytest.param("flown_demo_2l", marks=pytest.mark.xdist_group("demo")),
+        pytest.param("flown_demo_1l", marks=pytest.mark.xdist_group("demo")),
+        pytest.param("flown_l_field", marks=pytest.mark.xdist_group("lfield")),
+    ],
+)
 def test_pump_never_outside_field_or_in_zones(
-    flown_demo_10l: FlownMission,
-    flown_demo_2l: FlownMission,
-    flown_demo_1l: FlownMission,
-    flown_l_field: FlownMission,
+    fixture_name: str, request: pytest.FixtureRequest
 ) -> None:
-    for flown in (flown_demo_10l, flown_demo_2l, flown_demo_1l, flown_l_field):
-        assert flown.coverage.pump_ticks_outside_field == 0, flown.plan.field_id
-        assert flown.coverage.pump_ticks_in_no_spray_zone == 0, flown.plan.field_id
-        # Independent cross-check from the flight log's own classification.
-        for rec in flown.mission.log.records:
-            if rec.get("pump"):
-                assert not rec.get("outside_field"), f"pump outside at t={rec.get('t')}"
-                assert not rec.get("in_no_spray_zone"), f"pump in zone at t={rec.get('t')}"
+    flown: FlownMission = request.getfixturevalue(fixture_name)
+    assert flown.coverage.pump_ticks_outside_field == 0, flown.plan.field_id
+    assert flown.coverage.pump_ticks_in_no_spray_zone == 0, flown.plan.field_id
+    # Independent cross-check from the flight log's own classification.
+    for rec in flown.mission.log.records:
+        if rec.get("pump"):
+            assert not rec.get("outside_field"), f"pump outside at t={rec.get('t')}"
+            assert not rec.get("in_no_spray_zone"), f"pump in zone at t={rec.get('t')}"
 
 
+@_LFIELD
 def test_l_field_completes_with_coverage(flown_l_field: FlownMission) -> None:
     assert flown_l_field.status.state == MissionState.DONE.value
     assert flown_l_field.status.outcome == "completed"
@@ -213,6 +236,7 @@ def test_l_field_completes_with_coverage(flown_l_field: FlownMission) -> None:
 # ---------------------------------------------------------------------------
 # Item 6: coverage-based progress shared by mission, log, report, tests
 # ---------------------------------------------------------------------------
+@_DEMO
 def test_progress_is_coverage_not_litres(flown_demo_10l: FlownMission) -> None:
     assert flown_demo_10l.status.progress_pct == pytest.approx(
         flown_demo_10l.coverage.coverage_pct, abs=0.01
@@ -246,6 +270,7 @@ def test_returned_early_never_reports_100() -> None:
     assert status.progress_pct == pytest.approx(mission.coverage.coverage_pct, abs=0.01)
 
 
+@_DEMO
 def test_log_replay_matches_live_coverage(flown_demo_2l: FlownMission) -> None:
     """The report path (log replay through the shared helper) agrees with the
     live mission grid exactly."""
@@ -263,6 +288,7 @@ def test_log_replay_matches_live_coverage(flown_demo_2l: FlownMission) -> None:
     assert totals.refills == flown_demo_2l.status.totals.refills
 
 
+@_DEMO
 def test_template_report_states_unsprayed_share(flown_demo_2l: FlownMission) -> None:
     from app.autonomy.ai_advisor import template_summary
 

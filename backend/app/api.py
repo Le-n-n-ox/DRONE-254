@@ -182,7 +182,13 @@ def _build_plan(payload: PlanIn) -> MissionPlan:
 
 @router.post("/api/mission/plan")
 def plan_mission(payload: PlanIn) -> dict[str, Any]:
-    plan = _build_plan(payload)
+    try:
+        plan = _build_plan(payload)
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        # Bad targets/parameters the planner refuses are client errors, not 500s.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     _PLAN_CACHE[plan.id] = plan
     approval_id = uuid.uuid4().hex
     _APPROVALS[approval_id] = {
@@ -277,7 +283,7 @@ def stop_mission(mission_id: str | None = Query(default=None)) -> dict[str, Any]
 
 @router.post("/api/mission/return-home")
 def return_home_mission(mission_id: str | None = Query(default=None)) -> dict[str, Any]:
-    return _control(_require_mission(mission_id), "return_home").model_dump()
+    return _control(_require_mission(mission_id), "return-home").model_dump()
 
 
 @router.post("/api/mission/abort")

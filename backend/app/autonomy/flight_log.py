@@ -584,23 +584,29 @@ class FlightLogWriter:
     def export_csv(self, path: str | Path | None = None) -> Path | str:
         """Write ``<stem>.csv`` (or ``path``) and return the path, or CSV text
         when this writer is in-memory and no path was supplied."""
-        if path is None and self._path is None:
-            return self._csv_text()
-        assert self._path is not None
-        target = Path(path) if path is not None else self._path.with_suffix(".csv")
+        if path is None:
+            if self._path is None:
+                return self._csv_text()
+            target = self._path.with_suffix(".csv")
+        else:
+            target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(self._csv_text(), encoding="utf-8")
+        # newline="": the csv text already ends lines with \r\n; the default
+        # text-mode translation would turn those into \r\r\n on Windows.
+        target.write_text(self._csv_text(), encoding="utf-8", newline="")
         return target
 
     def export_geojson(self, path: str | Path | None = None) -> Path | str:
         """Write ``<stem>.geojson`` (or ``path``) and return the path, or text
         when this writer is in-memory and no path was supplied."""
-        if path is None and self._path is None:
-            return self._geojson_text()
-        assert self._path is not None
-        target = Path(path) if path is not None else self._path.with_suffix(".geojson")
+        if path is None:
+            if self._path is None:
+                return self._geojson_text()
+            target = self._path.with_suffix(".geojson")
+        else:
+            target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(self._geojson_text(), encoding="utf-8")
+        target.write_text(self._geojson_text(), encoding="utf-8", newline="")
         return target
 
     def export(self, fmt: Literal["csv", "geojson", "both"], path: str | Path | None = None) -> list[Path | str]:

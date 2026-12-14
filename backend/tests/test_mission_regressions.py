@@ -78,46 +78,61 @@ def tick_until_state(
 
 def test_abort_allowed_from_takeoff_transit_and_spraying() -> None:
     mission, _veh = _mission()
-    assert tick_until_state(
-        mission, {MissionState.TAKEOFF, MissionState.TRANSIT, MissionState.SPRAYING}, 3000
-    ), "mission never took off"
-    mission.abort()
-    assert mission.state == MissionState.ABORT_RTL
+    try:
+        assert tick_until_state(
+            mission, {MissionState.TAKEOFF, MissionState.TRANSIT, MissionState.SPRAYING}, 3000
+        ), "mission never took off"
+        mission.abort()
+        assert mission.state == MissionState.ABORT_RTL
+    finally:
+        mission.close()
 
     for target in (MissionState.TRANSIT, MissionState.SPRAYING):
         mission, _veh = _mission()
-        assert tick_until_state(
-            mission, {MissionState.TRANSIT, MissionState.SPRAYING}, 6000
-        ), f"mission never reached {target}"
-        mission.abort()
-        assert mission.state == MissionState.ABORT_RTL
+        try:
+            assert tick_until_state(
+                mission, {MissionState.TRANSIT, MissionState.SPRAYING}, 6000
+            ), f"mission never reached {target}"
+            mission.abort()
+            assert mission.state == MissionState.ABORT_RTL
+        finally:
+            mission.close()
 
 
 def test_abort_allowed_from_paused_and_return_home() -> None:
     mission, _veh = _mission()
-    assert tick_until_state(
-        mission, {MissionState.TAKEOFF, MissionState.TRANSIT, MissionState.SPRAYING}, 3000
-    ), "mission never took off"
-    mission.pause()
-    mission.abort()
-    assert mission.state == MissionState.ABORT_RTL
+    try:
+        assert tick_until_state(
+            mission, {MissionState.TAKEOFF, MissionState.TRANSIT, MissionState.SPRAYING}, 3000
+        ), "mission never took off"
+        mission.pause()
+        mission.abort()
+        assert mission.state == MissionState.ABORT_RTL
+    finally:
+        mission.close()
 
     mission, _veh = _mission()
-    assert tick_until_state(
-        mission, {MissionState.TRANSIT, MissionState.SPRAYING}, 6000
-    ), "mission never took off"
-    mission.return_home()
-    mission.abort()
-    assert mission.state == MissionState.ABORT_RTL
+    try:
+        assert tick_until_state(
+            mission, {MissionState.TRANSIT, MissionState.SPRAYING}, 6000
+        ), "mission never took off"
+        mission.return_home()
+        mission.abort()
+        assert mission.state == MissionState.ABORT_RTL
+    finally:
+        mission.close()
 
 
 def test_abort_allowed_from_refill_states() -> None:
     mission, _veh = _mission(tank_l=1.0)
-    assert tick_until_state(
-        mission, {MissionState.REFILL_RETURN, MissionState.RESUME_TRANSIT}, 20000
-    ), "mission never entered a refill state"
-    mission.abort()
-    assert mission.state == MissionState.ABORT_RTL
+    try:
+        assert tick_until_state(
+            mission, {MissionState.REFILL_RETURN, MissionState.RESUME_TRANSIT}, 20000
+        ), "mission never entered a refill state"
+        mission.abort()
+        assert mission.state == MissionState.ABORT_RTL
+    finally:
+        mission.close()
 
 
 def test_runner_final_states_are_landed_only() -> None:
@@ -196,6 +211,7 @@ def test_pump_stuck_on_outside_field_aborts_and_lands_home() -> None:
 
 
 # ---------------------------------------------------------------- 1.1.3
+@pytest.mark.xdist_group("demo")
 def test_refill_tank_sprays_and_completes(flown_demo_2l: FlownMission) -> None:
     """Round-2 tightened refill test: the brief's limits, not 1.5x litres."""
     plan = flown_demo_2l.plan
@@ -241,6 +257,7 @@ def test_early_stop_reports_partial_not_complete() -> None:
     assert status.progress_pct == pytest.approx(mission.coverage.coverage_pct, abs=0.01)
 
 
+@pytest.mark.xdist_group("demo")
 def test_disarms_after_landing(flown_demo_10l: FlownMission) -> None:
     assert flown_demo_10l.status.state == MissionState.DONE.value
     assert flown_demo_10l.status.outcome == "completed"
@@ -319,10 +336,18 @@ def test_refused_start_does_not_consume_approval() -> None:
     assert refused.status_code == 409
 
     # The refused approval must still be usable once the running mission stops.
+    # Finished means DONE/FAILED, or already cleared to idle (at 100x the
+    # runner clears within milliseconds of touchdown, before the next poll).
+    def _finished() -> bool:
+        body = client.get("/api/mission/status").json()
+        return body.get("state") in (
+            MissionState.DONE.value,
+            MissionState.FAILED.value,
+        ) or body.get("status") == "idle"
+
     client.post("/api/mission/stop")
     assert wait_until(
-        lambda: client.get("/api/mission/status").json().get("state")
-        in (MissionState.DONE.value, MissionState.FAILED.value),
+        _finished,
         timeout_s=90,
     ), "first mission did not finish after STOP"
 
@@ -336,8 +361,7 @@ def test_refused_start_does_not_consume_approval() -> None:
     assert retried.status_code == 200, retried.text
     client.post("/api/mission/stop")
     assert wait_until(
-        lambda: client.get("/api/mission/status").json().get("state")
-        in (MissionState.DONE.value, MissionState.FAILED.value),
+        _finished,
         timeout_s=90,
     ), "second mission did not finish after STOP"
     assert wait_until(lambda: api_module._RUNNER.mission is None, timeout_s=20)

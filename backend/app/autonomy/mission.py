@@ -83,13 +83,17 @@ def _distance_to_edge(pos: tuple[float, float], polygon: Sequence[tuple[float, f
 
 #: Tank level at or below which the pump is dry and must stay off.
 PUMP_DRY_TANK_L = 0.005
-#: The pump runs only this far inside the field boundary.  A hover at a row
-#: start can sit centimetres inside the edge with residual outward velocity;
-#: the margin absorbs it (the swath still covers the edge cells, so coverage
-#: does not suffer).  No margin is kept from no-spray zones: rows may legally
-#: pass closer than any margin, and the predicted-position check already keeps
-#: the pump out of zones.
-PUMP_MARGIN_M = 0.15
+#: The pump runs only this far inside the field boundary and outside
+#: no-spray zones.  A hover at a row start can sit centimetres from an edge
+#: with residual velocity; the margin absorbs the creep (the swath still
+#: covers the edge cells, so coverage does not suffer).  Zones used to have
+#: no margin, but a settle hover 0.02 m from a zone edge sprayed one tick
+#: inside it before the next tick's gate could cut the pump (soak seed 152),
+#: so zones keep the same margin.  Rows may legally pass 0.3 m from a zone,
+#: which still clears it.  Gust onsets are gradual in the sim (acceleration
+#: limited), so the predicted-position check tracks them; the margin only
+#: needs to cover creep and tracking noise, not a full tick of gust travel.
+PUMP_MARGIN_M = 0.10
 
 
 @dataclass(frozen=True)
@@ -509,10 +513,13 @@ class Mission:
         if self._paused_from is None:
             raise IllegalTransition("paused mission has no resume state")
         target = self._paused_from
+        # Transition first: _can_transition allows PAUSED -> target only while
+        # _paused_from still names it.  Clearing before the transition made
+        # every operator resume raise IllegalTransition.
+        self._set_state(target, "operator resume", [])
         self._paused_from = None
         self._pause_kind = None
         self._resume_position = None
-        self._set_state(target, "operator resume", [])
         self._execute_sync(_Command("pump", on=False, flow=0.0))
         self._emit("resumed", state=target.value)
         return self.status()
@@ -892,11 +899,7 @@ class Mission:
             self._record_safety("battery at hard floor")
             return
         if tel.battery_pct < self.reserve_pct and tel.z > 0.5:
-            if self._end_reason is None:
-                self._end_reason = "returned_early"
-            self._paused_from = None
-            self._pause_kind = None
-            self._set_state(MissionState.RETURN_HOME, "battery below reserve", cmds)
+            self._divert_or_land("battery below reserve", "returned_early", cmds)
             self._command_pump(cmds, False, 0.0)
             self._record_safety("battery below reserve")
         if self._pause_kind == "gps":
@@ -904,23 +907,44 @@ class Mission:
                 self._resume_paused("GPS restored", cmds)
                 return
             if self.clock.time - self._pause_since >= self.gps_hold_s:
+                if self._end_reason is None:
+                    self._end_reason = "aborted_by_safety"
                 self._set_state(MissionState.EMERGENCY_LAND, "GPS hold expired", cmds)
                 self._command_pump(cmds, False, 0.0)
                 self._command_land(cmds)
                 return
         elif self._pause_kind == "wind":
             if self.clock.time - self._pause_since >= self.wind_hold_s:
-                self._set_state(MissionState.RETURN_HOME, "wind hold expired", cmds)
+                self._divert_or_land("wind hold expired", "returned_early", cmds)
                 self._command_pump(cmds, False, 0.0)
                 return
         # operator / restart pause: hold until resume() is called.
 
+    def _divert_or_land(self, reason: str, end_reason: str, cmds: list[_Command]) -> None:
+        """Leave PAUSED for home, or land in place when home is refused.
+
+        A pause taken before takeoff (or during it) cannot divert: the table
+        refuses RETURN_HOME there, so fall back to an in-place landing
+        instead of raising out of the tick.
+        """
+        if self._end_reason is None:
+            self._end_reason = end_reason
+        self._paused_from = None
+        self._pause_kind = None
+        try:
+            self._set_state(MissionState.RETURN_HOME, reason, cmds)
+        except IllegalTransition:
+            self._land_requires_home = False
+            self._set_state(MissionState.EMERGENCY_LAND, reason, cmds)
+
     def _resume_paused(self, reason: str, cmds: list[_Command]) -> None:
         target = self._paused_from or self.state
+        # Transition first (see resume()): clearing _paused_from beforehand
+        # makes _can_transition refuse the return to the paused state.
+        self._set_state(target, reason, cmds)
         self._paused_from = None
         self._pause_kind = None
         self._resume_position = None
-        self._set_state(target, reason, cmds)
         self._command_pump(cmds, False, 0.0)
 
     def _tick_preflight(self, tel: Telemetry, cmds: list[_Command]) -> None:
@@ -1039,12 +1063,26 @@ class Mission:
         self._advance_waypoint(tel, wp, cmds)
 
     def _requires_settle(self, wp: Waypoint) -> bool:
-        """True when *wp* starts a spray run (the drone must settle first)."""
-        if not wp.spray:
+        """True when the drone must brake to a hover at *wp* before advancing.
+
+        Spray-run starts settle so the row starts on its line.  So do the
+        transit waypoints directly above them (descent tops): diving with
+        transit velocity carries the drone past the row line, and edge rows
+        leave no room to recover (soak seed 206 lost 10 m of its first row).
+        """
+        if wp.spray:
+            if self._wp_index <= 0:
+                return True
+            return not self.plan.waypoints[self._wp_index - 1].spray
+        nxt_index = self._wp_index + 1
+        if nxt_index >= len(self.plan.waypoints):
             return False
-        if self._wp_index <= 0:
-            return True
-        return not self.plan.waypoints[self._wp_index - 1].spray
+        nxt = self.plan.waypoints[nxt_index]
+        if not nxt.spray:
+            return False
+        # A spray waypoint after a transit one starts a run; settle above it
+        # only when the descent is vertical (the usual row-start pattern).
+        return math.hypot(nxt.x - wp.x, nxt.y - wp.y) <= 1.0
 
     def _line_follow_aim(self, wp: Waypoint, tel: Telemetry) -> tuple[float, float, float]:
         """Aim point for the current leg: line-following on spray runs.
@@ -1324,7 +1362,7 @@ class Mission:
 
     def _position_with_margin(self, pos: tuple[float, float]) -> bool:
         """True when *pos* is inside the field by at least ``PUMP_MARGIN_M``
-        and outside every no-spray zone."""
+        and outside every no-spray zone by the same margin."""
         field = self.plan.field
         bx0, by0, bx1, by1 = self._boundary_box
         if pos[0] < bx0 or pos[0] > bx1 or pos[1] < by0 or pos[1] > by1:
@@ -1333,11 +1371,19 @@ class Mission:
             return False
         if _distance_to_edge(pos, field.boundary) < PUMP_MARGIN_M:
             return False
+        margin = PUMP_MARGIN_M
         for zone, box in zip(field.no_spray_zones, self._zone_boxes):
             zx0, zy0, zx1, zy1 = box
-            if pos[0] < zx0 or pos[0] > zx1 or pos[1] < zy0 or pos[1] > zy1:
+            if (
+                pos[0] < zx0 - margin
+                or pos[0] > zx1 + margin
+                or pos[1] < zy0 - margin
+                or pos[1] > zy1 + margin
+            ):
                 continue
             if point_in_polygon(pos, zone.polygon):
+                return False
+            if _distance_to_edge(pos, zone.polygon) < margin:
                 return False
         return True
 
@@ -1612,6 +1658,12 @@ class Mission:
         """Return (action, reason, pause_kind) using the safety priority order."""
         if self.state in {MissionState.EMERGENCY_LAND, MissionState.LANDING}:
             return None, "", None
+        # Homing states run their own landing logic (_tick_return_home).  A
+        # homing action fired here would starve it: the safety branch returns
+        # before the state tick runs, and it issues no motion command, so the
+        # drone would hold forever instead of landing.  Only the hard floor
+        # (#1) and GPS loss (#3) override an in-progress homing.
+        homing = self.state in {MissionState.RETURN_HOME, MissionState.ABORT_RTL}
 
         # 1. Hard battery floor: land now, never go below the floor.
         if tel.battery_pct <= self.hard_floor_pct:
@@ -1633,8 +1685,12 @@ class Mission:
         ):
             return "RETURN_HOME", "battery below reserve", None
 
-        # 3. GPS loss: pump off, hold, then land.
-        if not tel.gps_fix or tel.gps_satellites < self.min_satellites:
+        # 3. GPS loss: pump off, hold, then land.  Not while landed for a
+        # refill: holding position on the ground needs no GPS, and the landed
+        # state cannot pause (the transition table refuses it).
+        if (
+            not tel.gps_fix or tel.gps_satellites < self.min_satellites
+        ) and self.state != MissionState.LANDED_FOR_REFILL:
             if self._pause_kind != "gps":
                 self._gps_pause_since = self.clock.time
             if self.clock.time - self._gps_pause_since >= self.gps_hold_s:
@@ -1642,20 +1698,20 @@ class Mission:
             return "PAUSED", "GPS lost (holding)", "gps"
 
         # 4. Pump stuck on where spray is not allowed -> abort and go home.
-        if self._pump_unauthorized(tel, dt):
+        if not homing and self._pump_unauthorized(tel, dt):
             return "ABORT_RTL", "pump stuck on where spray is not allowed", None
 
         # 5. Outside the geofence (after launch, outside the buffer/home pad).
-        if self._outside_geofence(tel):
+        if not homing and self._outside_geofence(tel):
             return "RETURN_HOME", "outside geofence", None
 
         # 6. Stale link.
-        if tel.link_age_s > self.telemetry_timeout_s:
+        if not homing and tel.link_age_s > self.telemetry_timeout_s:
             return "RETURN_HOME", "link stale", None
 
         # 7. Wind over the limit: pause, then return home.
         wind_speed = float(tel.extra.get("wind_speed_mps", 0.0))
-        if wind_speed > self.max_wind_mps:
+        if not homing and wind_speed > self.max_wind_mps:
             if self._pause_kind != "wind":
                 self._wind_pause_since = self.clock.time
             if self.clock.time - self._wind_pause_since >= self.wind_hold_s:
@@ -1734,7 +1790,17 @@ class Mission:
             if self.state != MissionState.ABORT_RTL:
                 self._aborted = True
                 self._land_requires_home = True
-                self._set_state(MissionState.ABORT_RTL, reason, cmds)
+                try:
+                    self._set_state(MissionState.ABORT_RTL, reason, cmds)
+                except IllegalTransition:
+                    # Before takeoff the table refuses ABORT_RTL: land in
+                    # place instead of raising out of the tick (and skip the
+                    # home command, which would fight the landing).
+                    self._land_requires_home = False
+                    self._set_state(MissionState.EMERGENCY_LAND, reason, cmds)
+                    self._command_pump(cmds, False, 0.0)
+                    self._record_safety(reason)
+                    return
             self._command_pump(cmds, False, 0.0)
             self._command_return_home(cmds)
             self._record_safety(reason)
@@ -1748,7 +1814,13 @@ class Mission:
                 MissionState.EMERGENCY_LAND,
                 MissionState.LANDING,
             }:
-                self._set_state(MissionState.RETURN_HOME, reason, cmds)
+                try:
+                    self._set_state(MissionState.RETURN_HOME, reason, cmds)
+                except IllegalTransition:
+                    # Before takeoff (or paused pre-takeoff) the table refuses
+                    # RETURN_HOME: land in place instead of raising.
+                    self._land_requires_home = False
+                    self._set_state(MissionState.EMERGENCY_LAND, reason, cmds)
             self._command_pump(cmds, False, 0.0)
             self._record_safety(reason)
             return
@@ -1939,6 +2011,12 @@ class Mission:
         if self.state == MissionState.DONE:
             if self._end_reason:
                 return self._end_reason
+            if self.plan.mode == MissionMode.SPOT_SPRAY:
+                # Spot work is per-target, not per-litre: treating every
+                # target is complete even when the bursts used less than the
+                # planned dose (same measure as progress_pct).
+                spray_total = sum(1 for wp in self.plan.waypoints if wp.spray)
+                return "completed" if self._plants_treated >= spray_total else "incomplete"
             planned = float(self.plan.litres_l)
             if planned > 0 and self._litres_used < 0.8 * planned:
                 return "incomplete"
@@ -2068,6 +2146,8 @@ class Mission:
                     float(record.get("x", 0.0)),
                     float(record.get("y", 0.0)),
                     float(record.get("z", 0.0)),
+                    battery_pct=record.get("battery_pct"),
+                    tank_l=record.get("tank_l"),
                 )
             if hasattr(vehicle, "sync_time"):
                 vehicle.sync_time(float(record.get("t", 0.0)))

@@ -8,10 +8,16 @@ testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 # Round-2 item 9: the suite (full missions included) must finish in ~20 s,
-# so it runs on 4 workers (individual-test distribution: the mission-heavy
-# files would each pin one worker under file distribution).  Session fixtures
-# rebuild per worker that needs them.  Use `-p no:xdist` to force serial.
-addopts = ["-n", "4"]
+# so it runs on 4 workers.  Tests sharing a session fixture carry the same
+# xdist_group mark, so each full mission flies exactly once (loadgroup keeps
+# grouped tests on one worker and balances the rest by load).  The 300-mission
+# soak is marked `soak` and runs outside the normal suite (`pytest -m soak`).
+# Use `-p no:xdist` to force serial.
+addopts = ["-n", "4", "--dist", "loadgroup", "-m", "not soak"]
+markers = [
+    "soak: the full 300-mission soak (outside the normal run)",
+    "xdist_group(name): run all tests in this group on one xdist worker",
+]
 
 [tool.ruff]
 line-length = 100

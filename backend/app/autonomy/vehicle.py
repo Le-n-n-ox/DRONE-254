@@ -327,6 +327,39 @@ class SimVehicle(Vehicle):
         """Set the virtual clock (used when restoring a mission from a log)."""
         self._t = max(0.0, float(t))
 
+    def teleport(
+        self,
+        x: float,
+        y: float,
+        z: float,
+        *,
+        battery_pct: float | None = None,
+        tank_l: float | None = None,
+    ) -> None:
+        """Place the drone (used when restoring a mission from a log).
+
+        Position, battery and tank come from the log's last record: a restart
+        must not refill the tank or recharge the battery.  The drone holds
+        position, armed when airborne (it was flying) and disarmed on the
+        ground (the mission re-arms for takeoff).
+        """
+        self._x, self._y, self._z = float(x), float(y), max(0.0, float(z))
+        self._vx = self._vy = 0.0
+        self._speed = 0.0
+        if self._z > 0.1:
+            self._mode = "hold"
+            self._target = (self._x, self._y, self._z, 0.0)
+            self._armed = True
+        else:
+            self._mode = "ground"
+            self._target = (self._x, self._y, 0.0, 0.0)
+            self._armed = False
+        if battery_pct is not None:
+            self._battery_pct = min(100.0, max(0.0, float(battery_pct)))
+        if tank_l is not None:
+            self._tank_l = min(self._tank_capacity, max(0.0, float(tank_l)))
+            self._update_mass()
+
     def reset(self) -> None:
         """Return to home, full tank, start battery, no faults, t=0."""
         self._x, self._y = self._home
