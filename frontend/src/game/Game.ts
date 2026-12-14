@@ -40,6 +40,14 @@ interface Helper {
   sprayTime: number;
 }
 
+/** Live mission pose in game coordinates (mapped by the mission panel). */
+export interface LivePose {
+  x: number;
+  y: number;
+  z: number;
+  pump: boolean;
+}
+
 export interface GameApi {
   setMode(mode: GameMode): void;
   setDroneCount(count: number): void;
@@ -48,6 +56,14 @@ export interface GameApi {
   connectJoystick(): Promise<void>;
   say(key: string, options?: VoiceOptions): void;
   log(message: string): void;
+  /** Show the live mission drone at a pose, or hide it with null. */
+  setLivePose(pose: LivePose | null): void;
+  clearLiveTrail(): void;
+  /** Draw the mission field boundary loop (game x/z points), or remove it. */
+  setLiveField(boundary: Array<[number, number]> | null): void;
+  /** Route the joystick button to a mission action (PAUSE) instead of spray. */
+  setJoystickButtonAction(action: (() => void) | null): void;
+  cycleQuality(): void;
   dispose(): void;
 }
 
@@ -68,6 +84,18 @@ export class Game implements GameApi {
   private readonly spray: SprayParticles;
   private readonly tractor: Tractor;
   private readonly main: DroneRig;
+  private readonly live: DroneRig;
+  private readonly liveTrail: THREE.InstancedMesh;
+  private liveTrailNext = 0;
+  private liveTrailCount = 0;
+  private liveLast: THREE.Vector3 | null = null;
+  private liveFieldLoop: THREE.LineLoop | null = null;
+  private joystickAction: (() => void) | null = null;
+  private wasButton = false;
+  private quality: "high" | "low" = "low";
+  private qualityAuto = true;
+  private fpsEma = 60;
+  private fpsFrames = 0;
   private readonly input = new InputState();
   private readonly audio: AudioEngine;
   private readonly voice: VoiceEngine;
@@ -149,6 +177,35 @@ export class Game implements GameApi {
     this.tractor.group.traverse((child) => {
       if ((child as THREE.Mesh).isMesh === true) (child as THREE.Mesh).castShadow = true;
     });
+
+    // ?quality=high|low pins the quality (screenshots, slow machines); else auto.
+    const pinned = /[?&]quality=(high|low)(?:&|$)/.exec(window.location.search)?.[1];
+    if (pinned === "high" || pinned === "low") {
+      this.quality = pinned;
+      this.qualityAuto = false;
+    }
+    this.applyQuality();
+
+    // Live mission drone: reuses the drone model, hidden until telemetry arrives.
+    this.live = cloneDrone(this.main);
+    this.live.group.visible = false;
+    this.live.beam.visible = false;
+    this.scene.add(this.live.group);
+    const trailGeometry = new THREE.CircleGeometry(1.4, 12);
+    trailGeometry.rotateX(-Math.PI / 2);
+    this.liveTrail = new THREE.InstancedMesh(
+      trailGeometry,
+      new THREE.MeshBasicMaterial({
+        color: 0x39d353,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false,
+      }),
+      400,
+    );
+    this.liveTrail.count = 0;
+    this.liveTrail.frustumCulled = false;
+    this.scene.add(this.liveTrail);
 
     this.audio = new AudioEngine({
       onElevenStatus: () => this.pushHud(),
@@ -235,6 +292,99 @@ export class Game implements GameApi {
     this.addLog(message);
   }
 
+  setLivePose(pose: LivePose | null): void {
+    if (!pose) {
+      this.live.group.visible = false;
+      this.liveLast = null;
+      return;
+    }
+    const position = new THREE.Vector3(pose.x, pose.y, pose.z);
+    this.live.group.visible = true;
+    this.live.group.position.copy(position);
+    this.live.spray.visible = pose.pump;
+    this.live.beam.visible = pose.pump;
+    if (pose.pump) {
+      // Stamp green discs from the last pose so 2 s poll gaps stay continuous.
+      const from = this.liveLast ?? position;
+      const distance = from.distanceTo(position);
+      const steps = Math.max(1, Math.floor(distance / 1.5));
+      const matrix = new THREE.Matrix4();
+      for (let step = 1; step <= steps; step++) {
+        const point = from.clone().lerp(position, step / steps);
+        matrix.makeTranslation(point.x, 0.06, point.z);
+        this.liveTrail.setMatrixAt(this.liveTrailNext, matrix);
+        this.liveTrailNext = (this.liveTrailNext + 1) % 400;
+        this.liveTrailCount = Math.min(this.liveTrailCount + 1, 400);
+      }
+      this.liveTrail.count = this.liveTrailCount;
+      this.liveTrail.instanceMatrix.needsUpdate = true;
+      this.liveLast = position.clone();
+    } else {
+      this.liveLast = null;
+    }
+  }
+
+  clearLiveTrail(): void {
+    this.liveTrailNext = 0;
+    this.liveTrailCount = 0;
+    this.liveTrail.count = 0;
+    this.liveLast = null;
+  }
+
+  setLiveField(boundary: Array<[number, number]> | null): void {
+    if (this.liveFieldLoop) {
+      this.scene.remove(this.liveFieldLoop);
+      this.liveFieldLoop.geometry.dispose();
+      this.liveFieldLoop = null;
+    }
+    if (!boundary || boundary.length < 3) return;
+    const points = boundary.map(([x, z]) => new THREE.Vector3(x, 0.15, z));
+    this.liveFieldLoop = new THREE.LineLoop(
+      new THREE.BufferGeometry().setFromPoints(points),
+      new THREE.LineBasicMaterial({ color: 0xffb300 }),
+    );
+    this.scene.add(this.liveFieldLoop);
+  }
+
+  setJoystickButtonAction(action: (() => void) | null): void {
+    this.joystickAction = action;
+  }
+
+  cycleQuality(): void {
+    this.quality = this.quality === "high" ? "low" : "high";
+    this.qualityAuto = false;
+    this.applyQuality();
+    this.addLog(`Quality: ${this.quality.toUpperCase()}`);
+    this.pushHud();
+  }
+
+  private applyQuality(): void {
+    // High adds the 3,300 plant shadows and full pixel ratio; the drone,
+    // tractor, fence and pad always cast.
+    const high = this.quality === "high";
+    for (const plant of this.field.plants) plant.mesh.castShadow = high;
+    this.renderer.setPixelRatio(high ? Math.min(window.devicePixelRatio, 2) : 1);
+  }
+
+  private autoQuality(dt: number): void {
+    if (!this.qualityAuto || dt <= 0) return;
+    this.fpsEma += (1 / dt - this.fpsEma) * 0.05;
+    this.fpsFrames += 1;
+    if (this.fpsFrames < 120) return;
+    this.fpsFrames = 0;
+    if (this.quality === "low" && this.fpsEma > 25) {
+      this.quality = "high";
+      this.applyQuality();
+      this.addLog("Quality: HIGH (auto)");
+      this.pushHud();
+    } else if (this.quality === "high" && this.fpsEma < 10) {
+      this.quality = "low";
+      this.applyQuality();
+      this.addLog("Quality: LOW (auto)");
+      this.pushHud();
+    }
+  }
+
   private addLog(message: string): void {
     this.logLines.unshift(message);
     if (this.logLines.length > 300) this.logLines.length = 300;
@@ -258,7 +408,8 @@ export class Game implements GameApi {
   private readonly frame = (): void => {
     if (!this.running) return;
     this.frameId = requestAnimationFrame(this.frame);
-    this.update(Math.min(this.clock.getDelta(), this.fast ? 0.5 : 0.05));
+    const rawDt = this.clock.getDelta();
+    this.update(Math.min(rawDt, this.fast ? 0.5 : 0.05), rawDt);
   };
 
   private readonly handleResize = (): void => {
@@ -285,8 +436,15 @@ export class Game implements GameApi {
 
   // ---------------------------------------------------------------- loop
 
-  private update(dt: number): void {
+  private update(dt: number, rawDt?: number): void {
+    this.autoQuality(rawDt ?? dt);
     for (const prop of this.main.props) prop.rotation.y += 1;
+    if (this.live.group.visible) {
+      for (const prop of this.live.props) prop.rotation.y += 1;
+    }
+    const button = this.input.axes.spray;
+    if (button && !this.wasButton && this.joystickAction) this.joystickAction();
+    this.wasButton = button;
 
     let spraying = false;
     this.desired.set(0, 0, 0);
@@ -319,7 +477,7 @@ export class Game implements GameApi {
         (-Math.cos(this.yaw) * forward - Math.sin(this.yaw) * strafe) * 30,
       );
 
-      if (this.input.isDown(" ") || this.input.axes.spray) {
+      if (this.input.isDown(" ") || (this.input.axes.spray && !this.joystickAction)) {
         spraying = true;
         if (!this.wasSpray) this.voice.say("spray", { cd: 12 });
         this.field.treat(
@@ -740,6 +898,7 @@ export class Game implements GameApi {
       soundOn: !this.audio.isMuted,
       voiceOn: this.voiceOn,
       joystickConnected: this.joystickConnected,
+      quality: this.quality,
     });
   }
 

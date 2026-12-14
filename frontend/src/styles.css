@@ -329,8 +329,70 @@ canvas {
 }
 
 .mission-buttons .mission-danger {
-  background: #8a2c2c;
-  border-color: #c66;
+  background: #a02020;
+  border-color: #f66;
+  border-width: 2px;
+  padding: 12px 28px;
+  font-size: 16px;
+  font-weight: bold;
+  text-transform: uppercase;
+}
+
+.mission-map {
+  margin: 8px 0;
+}
+
+.mission-map canvas {
+  border: 1px solid #476;
+  border-radius: 4px;
+  max-width: 100%;
+  height: auto;
+}
+
+.mission-ai {
+  margin: 10px 0;
+  padding: 8px 10px;
+  background: #1d2433;
+  border: 1px solid #47a;
+  border-radius: 4px;
+}
+
+.mission-ai-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.mission-ai-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  background: #111;
+  color: #eee;
+  border: 1px solid #666;
+  border-radius: 4px;
+}
+
+.mission-ai-row button {
+  padding: 6px 12px;
+  background: #2c5f8a;
+  color: #fff;
+  border: 1px solid #6aa;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.mission-summary {
+  margin: 8px 0;
+  padding: 8px 10px;
+  background: #1d2a1d;
+  border: 1px solid #476;
+  border-radius: 4px;
+}
+
+.mission-summary-head {
+  font-weight: bold;
+  margin-bottom: 4px;
 }
 
 .mission-log {

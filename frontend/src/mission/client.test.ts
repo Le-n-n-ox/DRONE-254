@@ -1,5 +1,7 @@
 import { describe, expect, test } from "vitest";
 import {
+  applyAiDraft,
+  connectionLost,
   formatOutcome,
   isFinalState,
   isTerminalState,
@@ -144,6 +146,37 @@ describe("mission voice lines exist", () => {
       const text = Array.isArray(entry) ? entry[0] : entry;
       expect(typeof text === "string" && (text as string).length > 0).toBe(true);
     }
+  });
+});
+
+describe("applyAiDraft", () => {
+  test("maps actions and rates onto the form", () => {
+    expect(applyAiDraft({ action: "spray_full", rate_l_per_ha: 15 })).toEqual({
+      mode: "full_coverage",
+      rate_l_per_ha: 15,
+      note: "AI draft applied: mode full_coverage, rate 15.",
+    });
+    expect(applyAiDraft({ action: "survey" })).toEqual({
+      mode: "survey",
+      rate_l_per_ha: null,
+      note: "AI draft applied: mode survey.",
+    });
+  });
+
+  test("unknown actions fill nothing", () => {
+    expect(applyAiDraft({ action: "orbit_the_moon" })).toEqual({
+      mode: null,
+      rate_l_per_ha: null,
+      note: "AI draft had nothing usable; the form is unchanged.",
+    });
+  });
+});
+
+describe("connectionLost", () => {
+  test("shows after the first failed poll", () => {
+    expect(connectionLost(0)).toBe(false);
+    expect(connectionLost(1)).toBe(true);
+    expect(connectionLost(5)).toBe(true);
   });
 });
 

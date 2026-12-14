@@ -23,6 +23,7 @@ export interface HudState {
   soundOn: boolean;
   voiceOn: boolean;
   joystickConnected: boolean;
+  quality: "high" | "low";
 }
 
 export const INITIAL_HUD: HudState = {
@@ -38,4 +39,5 @@ export const INITIAL_HUD: HudState = {
   soundOn: true,
   voiceOn: true,
   joystickConnected: false,
+  quality: "low",
 };

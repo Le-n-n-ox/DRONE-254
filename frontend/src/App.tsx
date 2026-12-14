@@ -52,6 +52,7 @@ export default function App() {
           onConnectJoystick={() => {
             void game?.connectJoystick();
           }}
+          onCycleQuality={() => game?.cycleQuality()}
         />
         <MpesaPanel game={game} />
         <StatusBar hud={hud} />
@@ -63,6 +64,7 @@ export default function App() {
         <MissionControl
           onClose={() => setMissionOpen(false)}
           onSpeak={(key, vars) => game?.say(key, { p: 2, vars })}
+          game={game}
         />
       ) : null}
     </div>

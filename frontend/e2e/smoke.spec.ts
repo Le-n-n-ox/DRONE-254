@@ -98,6 +98,16 @@ test("AUTO mode detects plants", async ({ page }) => {
   await expect(page.locator("#st")).toContainText(/Detected: [1-9]/, { timeout: 20_000 });
 });
 
+test("quality button toggles plant shadows", async ({ page }) => {
+  await page.goto("/?quality=low");
+  const button = page.getByRole("button", { name: /Quality:/ });
+  await expect(button).toContainText("Quality: Low");
+  await button.click();
+  await expect(button).toContainText("Quality: High");
+  await button.click();
+  await expect(button).toContainText("Quality: Low");
+});
+
 test("drone count logs the swarm size", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Manual" }).click();

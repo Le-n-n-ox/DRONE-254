@@ -263,3 +263,23 @@ def test_ws_refuses_foreign_origin(client: TestClient) -> None:
     ) as ws:
         with pytest.raises(WebSocketDisconnect):
             ws.receive_json()
+
+# ---------------------------------------------------------------------------
+# Round-2 step 4 completion: AI endpoint errors stay HTTP, never 500s
+# ---------------------------------------------------------------------------
+def test_ai_plan_maps_advisor_failure_to_503(client, monkeypatch) -> None:
+    """A dead/degraded model must surface as 503 + fallback guidance, not an
+    unhandled 500 (found live: NVIDIA returned 400 for a degraded model and
+    the endpoint crashed instead of answering 503)."""
+    from app.autonomy import ai_advisor as advisor_module
+
+    class _DeadAdvisor:
+        async def plan_from_text(self, *args, **kwargs):
+            raise advisor_module.AIError("NVIDIA request rejected: HTTP 400")
+
+    monkeypatch.setattr(api_module, "_advisor", lambda: _DeadAdvisor())
+    response = client.post("/api/ai/plan", json={"text": "spray demo", "field_id": "demo"})
+    assert response.status_code == 503, response.text
+    body = response.json()
+    assert body["detail"]["error"] == "AI unavailable"
+    assert "fallback" in body["detail"]

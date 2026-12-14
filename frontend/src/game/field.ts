@@ -95,7 +95,10 @@ function addField(
       mesh.position.set(offsetX + x + Math.random() * 0.4, 0.1, z);
       mesh.rotation.y = Math.random() * 6.3;
       mesh.scale.setScalar(0.8 + Math.random() * 0.4);
-      mesh.castShadow = true;
+      // No shadows for the ~3,300 plants: the shadow pass costs more frames
+      // than their sub-pixel shadows are worth on software GL.  The drone,
+      // tractor, fence and pad still cast.
+      mesh.castShadow = false;
       mesh.userData = { kind, found: false, treated: false, claim: false, squashed: false };
       scene.add(mesh);
       target.push({

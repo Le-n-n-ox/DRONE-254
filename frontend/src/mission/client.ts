@@ -1,5 +1,13 @@
 import { API_BASE, apiGet, apiPost } from "../api";
-import type { FieldDef, LogResponse, MissionStatus, PlanResponse, Telemetry } from "./types";
+import type {
+  AiPlanDraft,
+  AiSummary,
+  FieldDef,
+  LogResponse,
+  MissionStatus,
+  PlanResponse,
+  Telemetry,
+} from "./types";
 
 export type PlanMode = "full_coverage" | "spot_spray" | "survey";
 
@@ -94,9 +102,48 @@ export function voiceCueForOutcome(
   return { key: "mission_early", vars: { cov } };
 }
 
+export interface AiFormFill {
+  mode: PlanMode | null;
+  rate_l_per_ha: number | null;
+  note: string;
+}
+
+const AI_ACTIONS: Record<string, PlanMode> = {
+  spray_full: "full_coverage",
+  full_coverage: "full_coverage",
+  spot_spray: "spot_spray",
+  survey: "survey",
+};
+
+/** Map an AI plan draft onto the planner form (unknown actions fill nothing). */
+export function applyAiDraft(draft: AiPlanDraft): AiFormFill {
+  const mode = AI_ACTIONS[draft.action] ?? null;
+  const rate = typeof draft.rate_l_per_ha === "number" ? draft.rate_l_per_ha : null;
+  const filled = [
+    mode ? `mode ${mode}` : null,
+    rate !== null ? `rate ${rate}` : null,
+  ].filter((part): part is string => part !== null);
+  return {
+    mode,
+    rate_l_per_ha: rate,
+    note:
+      filled.length > 0
+        ? `AI draft applied: ${filled.join(", ")}.${draft.notes ? ` ${draft.notes}` : ""}`
+        : "AI draft had nothing usable; the form is unchanged.",
+  };
+}
+
+/** True once a status poll has failed: the banner shows within one interval. */
+export function connectionLost(consecutiveFailures: number): boolean {
+  return consecutiveFailures >= 1;
+}
+
 export const missionApi = {
   fields: () => apiGet<FieldDef[]>("/api/fields"),
   plan: (body: PlanRequest) => apiPost<PlanResponse>("/api/mission/plan", body),
+  aiPlan: (text: string, fieldId: string) =>
+    apiPost<AiPlanDraft>("/api/ai/plan", { text, field_id: fieldId }),
+  aiSummary: (missionId: string) => apiGet<AiSummary>(`/api/ai/summary/${missionId}`),
   start: (planId: string, approvalId: string) =>
     apiPost<StartResponse>("/api/mission/start", { plan_id: planId, approval_id: approvalId }),
   status: async (): Promise<MissionStatus | null> => {

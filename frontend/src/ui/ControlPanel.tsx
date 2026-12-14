@@ -8,6 +8,7 @@ interface ControlPanelProps {
   onToggleSound: () => void;
   onToggleVoice: () => void;
   onConnectJoystick: () => void;
+  onCycleQuality: () => void;
 }
 
 const MODES: Array<{ mode: GameMode; label: string }> = [
@@ -24,6 +25,7 @@ export function ControlPanel({
   onToggleSound,
   onToggleVoice,
   onConnectJoystick,
+  onCycleQuality,
 }: ControlPanelProps) {
   return (
     <>
@@ -48,6 +50,9 @@ export function ControlPanel({
       </button>{" "}
       <button type="button" onClick={onToggleVoice}>
         Sauti (Voice): {hud.voiceOn ? "ON" : "OFF"}
+      </button>{" "}
+      <button type="button" onClick={onCycleQuality}>
+        Quality: {hud.quality === "high" ? "High" : "Low"}
       </button>
       <div className="keys">
         Keys: WASD move, Q/E alt, Left/Right arrows yaw, SPACE / joystick button = spray

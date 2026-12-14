@@ -384,7 +384,7 @@ async def ai_plan(payload: AiPlanIn) -> dict[str, Any]:
             allowed_fields=allowed_fields,
             allowed_zones=allowed_zones,
         )
-    except ai_advisor.AIUnavailable as exc:
+    except (ai_advisor.AIUnavailable, ai_advisor.AIError) as exc:
         raise HTTPException(
             status_code=503,
             detail={

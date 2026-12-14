@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { GameApi } from "../game/Game";
 import {
+  applyAiDraft,
+  connectionLost,
   formatOutcome,
   isFinalState,
   isTerminalState,
@@ -11,11 +14,14 @@ import {
   type ControlAction,
   type PlanMode,
 } from "./client";
-import type { FieldDef, MissionStatus, MissionTotals, PlanResponse } from "./types";
+import { FieldMap } from "./FieldMap";
+import { missionToGame } from "./mapProjection";
+import type { AiSummary, FieldDef, MissionStatus, MissionTotals, PlanResponse } from "./types";
 
 interface MissionControlProps {
   onClose: () => void;
   onSpeak?: (key: string, vars?: Record<string, string>) => void;
+  game?: GameApi | null;
 }
 
 const MODES: Array<{ value: PlanMode; label: string }> = [
@@ -29,7 +35,7 @@ function message(error: unknown): string {
   return String(error);
 }
 
-export function MissionControl({ onClose, onSpeak }: MissionControlProps) {
+export function MissionControl({ onClose, onSpeak, game }: MissionControlProps) {
   const [fields, setFields] = useState<FieldDef[]>([]);
   const [fieldId, setFieldId] = useState("demo");
   const [mode, setMode] = useState<PlanMode>("full_coverage");
@@ -37,22 +43,34 @@ export function MissionControl({ onClose, onSpeak }: MissionControlProps) {
   const [swath, setSwath] = useState("4");
   const [speed, setSpeed] = useState("4");
   const [targets, setTargets] = useState("");
+  const [aiText, setAiText] = useState("");
+  const [aiNote, setAiNote] = useState("");
   const [plan, setPlan] = useState<PlanResponse | null>(null);
   const [status, setStatus] = useState<MissionStatus | null>(null);
   const [log, setLog] = useState<{ count: number; totals: MissionTotals | null } | null>(null);
+  const [summary, setSummary] = useState<AiSummary | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [failures, setFailures] = useState(0);
   const logMissionId = useRef<string | null>(null);
+  const summaryMissionId = useRef<string | null>(null);
   const operatorEnded = useRef(false);
   const wasFinished = useRef(false);
+  const routeWaypoints = useRef<PlanResponse["plan"]["waypoints"] | null>(null);
+  const pauseRef = useRef(() => {});
 
   const active = Boolean(status?.mission_id) && !isTerminalState(status?.state);
   const polling = Boolean(status?.mission_id) && !isFinalState(status?.state);
+  const selectedField = fields.find((field) => field.id === fieldId) ?? null;
+  const statusField = fields.find((field) => field.id === status?.field_id) ?? null;
+  const planField = fields.find((field) => field.id === plan?.plan.field_id) ?? null;
 
   const refresh = useCallback(async () => {
     try {
       const next = await missionApi.status();
       setStatus(next);
+      setFailures(0);
+      setError("");
       if (next?.mission_id && next.mission_id !== logMissionId.current) {
         logMissionId.current = next.mission_id;
         void missionApi
@@ -63,6 +81,7 @@ export function MissionControl({ onClose, onSpeak }: MissionControlProps) {
           });
       }
     } catch (err) {
+      setFailures((count) => count + 1);
       setError(message(err));
     }
   }, []);
@@ -92,6 +111,61 @@ export function MissionControl({ onClose, onSpeak }: MissionControlProps) {
     wasFinished.current = finished;
   }, [finished, status, onSpeak]);
 
+  // Push live telemetry to the 3D scene; hide the ghost when no mission shows.
+  useEffect(() => {
+    if (!game) return;
+    const tel = status?.telemetry;
+    if (status?.mission_id && tel) {
+      const [gx, gy, gz] = missionToGame(tel.x, tel.y, tel.z);
+      game.setLivePose({ x: gx, y: gy, z: gz, pump: tel.pump_on ?? false });
+    } else if (!status) {
+      game.setLivePose(null);
+    }
+  }, [status, game]);
+
+  // Fetch the AI report once per finished mission (missing AI stays silent).
+  useEffect(() => {
+    if (!finished || !status?.mission_id || summaryMissionId.current === status.mission_id) return;
+    summaryMissionId.current = status.mission_id;
+    void missionApi
+      .aiSummary(status.mission_id)
+      .then(setSummary)
+      .catch(() => setSummary(null));
+  }, [finished, status]);
+
+  const handleControl = async (action: ControlAction) => {
+    setBusy(true);
+    setError("");
+    try {
+      await missionApi.control(action);
+      if (action === "stop" || action === "return-home") operatorEnded.current = true;
+      onSpeak?.(voiceKeyForControl(action));
+      await refresh();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  pauseRef.current = () => void handleControl("pause");
+
+  // Joystick button means PAUSE while a mission is live (and not game spray).
+  useEffect(() => {
+    if (!game) return;
+    if (active) game.setJoystickButtonAction(() => pauseRef.current());
+    else game.setJoystickButtonAction(null);
+    return () => game.setJoystickButtonAction(null);
+  }, [active, game]);
+
+  useEffect(() => {
+    const current = game;
+    return () => {
+      current?.setLivePose(null);
+      current?.setLiveField(null);
+      current?.setJoystickButtonAction(null);
+    };
+  }, [game]);
+
   const handlePlan = async () => {
     setBusy(true);
     setError("");
@@ -113,31 +187,47 @@ export function MissionControl({ onClose, onSpeak }: MissionControlProps) {
     }
   };
 
+  const handleAi = async () => {
+    if (!aiText.trim()) return;
+    setBusy(true);
+    setError("");
+    setAiNote("");
+    try {
+      const draft = await missionApi.aiPlan(aiText.trim(), fieldId);
+      const fill = applyAiDraft(draft);
+      if (fill.mode) setMode(fill.mode);
+      if (fill.rate_l_per_ha !== null) setRate(String(fill.rate_l_per_ha));
+      setAiNote(fill.note);
+    } catch (err) {
+      setError(`AI plan failed: ${message(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleStart = async () => {
     if (!plan) return;
     setBusy(true);
     setError("");
     try {
       await missionApi.start(plan.plan.id, plan.approval_id);
+      routeWaypoints.current = plan.plan.waypoints;
+      const field = fields.find((entry) => entry.id === plan.plan.field_id) ?? null;
+      if (field) {
+        game?.clearLiveTrail();
+        game?.setLiveField(
+          field.boundary.map(([x, y]) => {
+            const [gx, , gz] = missionToGame(x, y, 0);
+            return [gx, gz] as [number, number];
+          }),
+        );
+      }
       setPlan(null);
+      setSummary(null);
+      summaryMissionId.current = null;
       operatorEnded.current = false;
       wasFinished.current = false;
       onSpeak?.("mission_start");
-      await refresh();
-    } catch (err) {
-      setError(message(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleControl = async (action: ControlAction) => {
-    setBusy(true);
-    setError("");
-    try {
-      await missionApi.control(action);
-      if (action === "stop" || action === "return-home") operatorEnded.current = true;
-      onSpeak?.(voiceKeyForControl(action));
       await refresh();
     } catch (err) {
       setError(message(err));
@@ -165,6 +255,11 @@ export function MissionControl({ onClose, onSpeak }: MissionControlProps) {
         {error ? (
           <div className="mission-error" role="alert">
             {error}
+          </div>
+        ) : null}
+        {polling && connectionLost(failures) ? (
+          <div className="mission-error" role="alert">
+            Connection lost — retrying…
           </div>
         ) : null}
 
@@ -209,11 +304,24 @@ export function MissionControl({ onClose, onSpeak }: MissionControlProps) {
                 {telemetry.link_age_s !== undefined ? (
                   <span>Link {telemetry.link_age_s.toFixed(1)} s</span>
                 ) : null}
+                {telemetry.gps_satellites !== undefined ? (
+                  <span>
+                    GPS {telemetry.gps_fix === false ? "NO FIX" : `${telemetry.gps_satellites} sats`}
+                  </span>
+                ) : null}
                 {wind !== null ? <span>Wind {wind.toFixed(1)} m/s</span> : null}
               </div>
             ) : (
               <div className="mission-meta">Waiting for telemetry…</div>
             )}
+            {statusField ? (
+              <FieldMap
+                field={statusField}
+                waypoints={routeWaypoints.current ?? undefined}
+                drone={telemetry ? { x: telemetry.x, y: telemetry.y } : null}
+                label="Live map (metres, north up)"
+              />
+            ) : null}
             {status.totals ? (
               <div className="mission-totals">
                 Area {status.totals.area_ha.toFixed(3)} ha · Litres{" "}
@@ -251,6 +359,9 @@ export function MissionControl({ onClose, onSpeak }: MissionControlProps) {
                 Return home
               </button>
             </div>
+            <div className="mission-meta">
+              Joystick: the button means PAUSE. The stick does nothing in a live mission.
+            </div>
             <div className="mission-log">
               <div>
                 Log records: {log ? log.count : "…"}&nbsp;
@@ -287,15 +398,32 @@ export function MissionControl({ onClose, onSpeak }: MissionControlProps) {
                 Min battery {status.totals.min_battery_pct.toFixed(0)}%
               </div>
             ) : null}
+            {summary ? (
+              <div className="mission-summary">
+                <div className="mission-summary-head">{summary.headline}</div>
+                <div>{summary.en}</div>
+                <div className="mission-meta">{summary.sw}</div>
+                {summary.warnings.length > 0 ? (
+                  <div className="mission-safety" role="status">
+                    {summary.warnings.join(" · ")}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             <div className="mission-buttons">
               <button
                 type="button"
                 onClick={() => {
                   setStatus(null);
                   setLog(null);
+                  setSummary(null);
+                  summaryMissionId.current = null;
                   logMissionId.current = null;
                   operatorEnded.current = false;
                   wasFinished.current = false;
+                  routeWaypoints.current = null;
+                  game?.setLiveField(null);
+                  game?.clearLiveTrail();
                 }}
               >
                 New mission
@@ -317,6 +445,25 @@ export function MissionControl({ onClose, onSpeak }: MissionControlProps) {
                   </option>
                 ))}
               </select>
+            </div>
+            {selectedField ? (
+              <FieldMap field={selectedField} label="Field (metres, north up)" />
+            ) : null}
+            <div className="mission-ai">
+              <label htmlFor="mission-ai-text">Ask AI to fill the form</label>
+              <div className="mission-ai-row">
+                <input
+                  id="mission-ai-text"
+                  type="text"
+                  value={aiText}
+                  placeholder="spray the whole demo field"
+                  onChange={(event) => setAiText(event.target.value)}
+                />
+                <button type="button" id="mission-ai" disabled={busy} onClick={() => void handleAi()}>
+                  {busy ? "Asking…" : "Ask AI"}
+                </button>
+              </div>
+              {aiNote ? <div className="mission-meta">{aiNote}</div> : null}
             </div>
             <div className="mission-modes">
               {MODES.map((entry) => (
@@ -359,12 +506,18 @@ export function MissionControl({ onClose, onSpeak }: MissionControlProps) {
             <button type="button" id="mission-plan" disabled={busy} onClick={() => void handlePlan()}>
               {busy ? "Planning…" : "Plan mission"}
             </button>
-            {plan ? (
+            {plan && planField ? (
               <div className="mission-plan">
+                <FieldMap
+                  field={planField}
+                  waypoints={plan.plan.waypoints}
+                  label="Plan preview: grey route, green sprays"
+                />
                 <div>
                   Waypoints: {plan.plan.waypoints.length} · Litres: {plan.plan.litres_l.toFixed(2)} L ·
                   Distance: {plan.plan.distance_m.toFixed(0)} m · Duration:{" "}
-                  {(plan.plan.duration_s / 60).toFixed(1)} min · Refills: {plan.plan.refills}
+                  {(plan.plan.duration_s / 60).toFixed(1)} min · Refills: {plan.plan.refills} ·
+                  Battery swaps: {plan.plan.battery_swaps}
                 </div>
                 <div className="mission-meta">
                   Approval valid for {plan.approval_expires_in_s} s. Nothing flies until you start it.

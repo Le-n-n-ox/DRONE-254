@@ -8,6 +8,8 @@ export interface Telemetry {
   armed?: boolean;
   speed_mps?: number;
   link_age_s?: number;
+  gps_fix?: boolean;
+  gps_satellites?: number;
   extra?: Record<string, unknown>;
 }
 
@@ -78,4 +80,20 @@ export interface LogResponse {
   mission_id: string;
   records: unknown[];
   totals: MissionTotals;
+}
+
+export interface AiPlanDraft {
+  action: string;
+  field_id?: string;
+  rate_l_per_ha?: number;
+  skip_zones?: string[];
+  notes?: string;
+}
+
+export interface AiSummary {
+  headline: string;
+  en: string;
+  sw: string;
+  stats: Record<string, number>;
+  warnings: string[];
 }
