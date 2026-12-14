@@ -36,6 +36,7 @@ from .autonomy.flight_log import FlightLogReader
 from .autonomy.mission import Mission, MissionState, MissionStatus
 from .autonomy.models import FieldDef, MissionPlan
 from .autonomy.runner import MissionRunner, default_mission_log
+from .security import ALLOWED_API_ORIGINS
 
 router = APIRouter(tags=["mission"])
 
@@ -205,14 +206,15 @@ def start_mission(payload: StartIn) -> dict[str, Any]:
     if plan is None:
         raise HTTPException(status_code=404, detail="unknown plan_id")
     _approval(payload.approval_id, payload.plan_id)
-    _APPROVALS[payload.approval_id]["used"] = True
     if _RUNNER.running or _active_mission() is not None:
         raise HTTPException(status_code=409, detail="a mission is already running")
+    _APPROVALS[payload.approval_id]["used"] = True
     mission_id = f"mission-{int(time.time())}-{uuid.uuid4().hex[:8]}"
     log_path = default_mission_log(mission_id)
     try:
         status = _RUNNER.start(plan, log=log_path, mission_id=mission_id)
     except RuntimeError as exc:
+        _APPROVALS[payload.approval_id]["used"] = False
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     mission = _RUNNER.mission
     if mission is None:  # pragma: no cover - runner.start returns before its thread sets it
@@ -326,6 +328,11 @@ def export_mission(
 # ----------------------------------------------------------------------
 @router.websocket("/ws/telemetry")
 async def telemetry_ws(ws: WebSocket) -> None:
+    origin = ws.headers.get("origin")
+    if origin and origin != "null" and origin not in ALLOWED_API_ORIGINS:
+        await ws.accept()
+        await ws.close(code=1008, reason="origin not allowed")
+        return
     await ws.accept()
     try:
         while True:

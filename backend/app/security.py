@@ -16,6 +16,8 @@ ALLOWED_API_ORIGINS = {
     # original server, but needed for the Vite proxy/dev workflow).
     "http://127.0.0.1:5173",
     "http://localhost:5173",
+    "http://192.168.1.8:2540",
+    "http://192.168.1.8:5173",
 }
 
 # Substrings that must never appear in a publicly served path.

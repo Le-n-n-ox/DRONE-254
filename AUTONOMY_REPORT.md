@@ -169,3 +169,23 @@ See the checklist at the end of this file, updated after each phase.
 - Screenshots in `docs/screenshots/`.
 - New voice lines (max 12) for the team to check.
 - What still needs a human and a real drone before any real spraying.
+
+---
+
+## Round 2 — review fixes (2026-12-14, commit 7932bad)
+
+All 9 §1.1 items fixed and covered by `backend/tests/test_mission_regressions.py` (11 tests, all pass):
+
+1. Runner only treats DONE/FAILED as final; it keeps ticking until the drone is landed at home (abort mid-field test).
+2. Abort allowed from every airborne state (TAKEOFF/TRANSIT/SPRAYING/REFILL_RETURN/RESUME_TRANSIT/PAUSED/RETURN_HOME tests).
+3. Refill only when genuinely low and capacity-aware; resumes spraying at the saved point; litres-based progress/outcome; <80% planned litres can no longer report a clean complete.
+4. STOP/return home report `stopped_by_operator`/`returned_early` with litres-based progress and an explicit "not complete" message.
+5. Drone disarms after landing (verified `armed=False`).
+6. WebSocket origin guard (close 1008) plus LAN origins for phone testing.
+7. Runner tank comes from `drone_config.toml` (10 L), not the plan volume.
+8. A refused start no longer consumes the approval (409 then retry works).
+9. Same-class search: refill/resume transitions, progress, final states, and outcome logic hardened.
+
+Check loop: full backend suite 290 passed (non-soak), `ruff check .` clean, `mypy app` clean. Nothing pushed; work is on `feature/lennox` at 7932bad, with `before-fix-round` at 8fa50c2 (pre-fix).
+
+Not done (honest, §1.2): 15 scenario tests, 300-mission soak, `detector.py`, spray drift physics, restart-in-PAUSED, frontend Vitest/Playwright, Phase V 3D upgrades, NVIDIA live smoke, voice lines, SITL attempt, and the full report rewrite. Steps 1-2 are the priority per the prompt; these remain open.

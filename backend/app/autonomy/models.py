@@ -289,4 +289,5 @@ class MissionStatus(BaseModel):
     safety_events: list[str] = Field(default_factory=list)
     totals: FlightLogTotals | None = None
     message: str = ""
+    outcome: str = ""
     updated_at: str = ""

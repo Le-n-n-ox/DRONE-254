@@ -109,7 +109,13 @@ ALLOWED_TRANSITIONS: dict[MissionState, frozenset[MissionState]] = {
         {MissionState.TAKEOFF, MissionState.PAUSED, MissionState.EMERGENCY_LAND, MissionState.FAILED}
     ),
     MissionState.TAKEOFF: frozenset(
-        {MissionState.TRANSIT, MissionState.PAUSED, MissionState.EMERGENCY_LAND, MissionState.FAILED}
+        {
+            MissionState.TRANSIT,
+            MissionState.PAUSED,
+            MissionState.EMERGENCY_LAND,
+            MissionState.ABORT_RTL,
+            MissionState.FAILED,
+        }
     ),
     MissionState.TRANSIT: frozenset(
         {
@@ -118,6 +124,7 @@ ALLOWED_TRANSITIONS: dict[MissionState, frozenset[MissionState]] = {
             MissionState.RETURN_HOME,
             MissionState.LANDING,
             MissionState.EMERGENCY_LAND,
+            MissionState.ABORT_RTL,
             MissionState.PAUSED,
             MissionState.FAILED,
         }
@@ -129,6 +136,7 @@ ALLOWED_TRANSITIONS: dict[MissionState, frozenset[MissionState]] = {
             MissionState.RETURN_HOME,
             MissionState.LANDING,
             MissionState.EMERGENCY_LAND,
+            MissionState.ABORT_RTL,
             MissionState.PAUSED,
             MissionState.FAILED,
         }
@@ -138,6 +146,7 @@ ALLOWED_TRANSITIONS: dict[MissionState, frozenset[MissionState]] = {
             MissionState.LANDED_FOR_REFILL,
             MissionState.RETURN_HOME,
             MissionState.EMERGENCY_LAND,
+            MissionState.ABORT_RTL,
             MissionState.PAUSED,
             MissionState.FAILED,
         }
@@ -145,8 +154,10 @@ ALLOWED_TRANSITIONS: dict[MissionState, frozenset[MissionState]] = {
     MissionState.LANDED_FOR_REFILL: frozenset(
         {
             MissionState.RESUME_TRANSIT,
+            MissionState.REFILL_RETURN,
             MissionState.RETURN_HOME,
             MissionState.EMERGENCY_LAND,
+            MissionState.ABORT_RTL,
             MissionState.FAILED,
         }
     ),
@@ -154,14 +165,23 @@ ALLOWED_TRANSITIONS: dict[MissionState, frozenset[MissionState]] = {
         {
             MissionState.SPRAYING,
             MissionState.TRANSIT,
+            MissionState.REFILL_RETURN,
+            MissionState.RETURN_HOME,
             MissionState.LANDING,
             MissionState.EMERGENCY_LAND,
+            MissionState.ABORT_RTL,
             MissionState.PAUSED,
             MissionState.FAILED,
         }
     ),
     MissionState.RETURN_HOME: frozenset(
-        {MissionState.LANDING, MissionState.EMERGENCY_LAND, MissionState.PAUSED, MissionState.FAILED}
+        {
+            MissionState.LANDING,
+            MissionState.EMERGENCY_LAND,
+            MissionState.ABORT_RTL,
+            MissionState.PAUSED,
+            MissionState.FAILED,
+        }
     ),
     MissionState.LANDING: frozenset({MissionState.DONE, MissionState.FAILED}),
     MissionState.ABORT_RTL: frozenset({MissionState.RETURN_HOME, MissionState.LANDING, MissionState.FAILED}),
@@ -293,6 +313,8 @@ class Mission:
         self._arming_since = 0.0
         self._land_requires_home = False
         self._aborted = False
+        self._disarmed = False
+        self._end_reason: str | None = None
         self._message = "idle"
         self._safety_events: list[str] = []
         self._pump_off_command_time = 0.0
@@ -439,6 +461,7 @@ class Mission:
             return self.status()
         if self.state == MissionState.LANDING:
             return self.status()
+        self._end_reason = "stopped_by_operator"
         self._land_requires_home = False
         self._set_state(MissionState.EMERGENCY_LAND, "operator stop", [])
         self._execute_sync(_Command("pump", on=False, flow=0.0))
@@ -455,6 +478,7 @@ class Mission:
         if self.state == MissionState.PAUSED:
             self._paused_from = None
             self._pause_kind = None
+        self._end_reason = "returned_early"
         self._land_requires_home = True
         self._set_state(MissionState.RETURN_HOME, "operator return home", [])
         self._execute_sync(_Command("pump", on=False, flow=0.0))
@@ -467,6 +491,7 @@ class Mission:
             raise IllegalTransition(f"cannot abort from {self.state.value}")
         if self.state == MissionState.ABORT_RTL:
             return self.status()
+        self._end_reason = "aborted_by_operator"
         self._aborted = True
         self._land_requires_home = True
         self._set_state(MissionState.ABORT_RTL, "operator abort", [])
@@ -858,8 +883,11 @@ class Mission:
     def _tick_transit(self, tel: Telemetry, cmds: list[_Command]) -> None:
         # Refill/return overrides.
         tank = self._tank_l(tel)
-        if tank is not None and tank <= self.tank_reserve_l and self._remaining_spray() \
-                and not self._refill_active:
+        capacity = self._tank_capacity_l(tel)
+        reserve = self._effective_reserve_l(tel)
+        tank_low = tank is not None and tank <= reserve
+        tank_not_full = capacity is None or tank is None or tank < capacity - 0.05
+        if tank_low and tank_not_full and self._remaining_spray() and not self._refill_active:
             self._begin_refill(tel, cmds)
             return
         wp = self._current_waypoint()
@@ -912,6 +940,7 @@ class Mission:
 
     def _refill_once(self, tel: Telemetry, cmds: list[_Command]) -> None:
         self._refilled = True
+        self._refill_active = False
         self._refills_done += 1
         if self._resume_point is not None:
             self._resume_position = (self._resume_point.x, self._resume_point.y, self._resume_point.z)
@@ -959,6 +988,11 @@ class Mission:
 
     def _tick_landing(self, tel: Telemetry, cmds: list[_Command]) -> None:
         if tel.z <= 0.3 and tel.speed_mps < 0.6:
+            if not self._disarmed:
+                self._disarmed = True
+                disarm = getattr(self.vehicle, "disarm_cmd", None)
+                if callable(disarm):
+                    disarm()
             if self._land_requires_home:
                 home = self.plan.field.home
                 if math.hypot(tel.x - home[0], tel.y - home[1]) > 15.0:
@@ -1055,7 +1089,7 @@ class Mission:
         if not (self.spray_height_min_m <= tel.z <= self.spray_height_max_m):
             return False
         tank = self._tank_l(tel)
-        if tank is not None and tank <= self.tank_reserve_l:
+        if tank is not None and tank <= 0.0:
             return False
         if tel.link_age_s > self.telemetry_timeout_s:
             return False
@@ -1072,6 +1106,21 @@ class Mission:
             * 60.0
             / 10_000.0
         )
+
+    def _effective_reserve_l(self, tel: Telemetry) -> float:
+        """Refill threshold, capped at half a tank so a full tank is never 'low'."""
+        capacity = self._tank_capacity_l(tel)
+        reserve = float(self.tank_reserve_l)
+        if capacity is not None:
+            reserve = min(reserve, capacity * 0.5)
+        return max(0.0, reserve)
+
+    def _tank_capacity_l(self, tel: Telemetry) -> float | None:
+        value = tel.extra.get("tank_capacity_l")
+        try:
+            return float(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
 
     def _tank_l(self, tel: Telemetry) -> float | None:
         value = tel.extra.get("tank_l")
@@ -1255,6 +1304,8 @@ class Mission:
         cmds: list[_Command],
     ) -> None:
         if action == "EMERGENCY_LAND":
+            if self._end_reason is None:
+                self._end_reason = "aborted_by_safety"
             if self.state != MissionState.EMERGENCY_LAND:
                 self._land_requires_home = False
                 self._set_state(MissionState.EMERGENCY_LAND, reason, cmds)
@@ -1263,6 +1314,8 @@ class Mission:
             self._record_safety(reason)
             return
         if action == "ABORT_RTL":
+            if self._end_reason is None:
+                self._end_reason = "aborted_by_safety"
             if self.state != MissionState.ABORT_RTL:
                 self._aborted = True
                 self._land_requires_home = True
@@ -1272,6 +1325,8 @@ class Mission:
             self._record_safety(reason)
             return
         if action == "RETURN_HOME":
+            if self._end_reason is None:
+                self._end_reason = "returned_early"
             if self.state not in {
                 MissionState.RETURN_HOME,
                 MissionState.ABORT_RTL,
@@ -1376,6 +1431,14 @@ class Mission:
         return list(self._events)
 
     def progress_pct(self) -> float:
+        planned = float(self.plan.litres_l)
+        if planned > 0:
+            pct = 100.0 * self._litres_used / planned
+            if self.state == MissionState.DONE:
+                if self._end_reason is None and self._litres_used >= 0.8 * planned:
+                    return 100.0
+                return round(max(0.0, min(pct, 100.0)), 2)
+            return round(min(99.9, max(0.0, pct)), 2)
         if self.state == MissionState.DONE:
             return 100.0
         waypoints = self.plan.waypoints
@@ -1431,14 +1494,38 @@ class Mission:
             final_state=self.state.value,
         )
 
+    def _outcome(self) -> str:
+        if self.state == MissionState.PAUSED:
+            return "paused"
+        if self.state == MissionState.FAILED:
+            return "failed"
+        if self.state == MissionState.DONE:
+            if self._end_reason:
+                return self._end_reason
+            planned = float(self.plan.litres_l)
+            if planned > 0 and self._litres_used < 0.8 * planned:
+                return "incomplete"
+            return "completed"
+        return "running"
+
     def status(self) -> MissionStatus:
         totals = self.totals()
+        outcome = self._outcome()
+        planned = float(self.plan.litres_l)
         if self.state == MissionState.FAILED and not self._message:
             self._message = "mission failed"
+        elif self.state == MissionState.DONE:
+            if outcome == "completed":
+                self._message = "mission complete"
+            elif outcome == "incomplete":
+                remaining = max(0.0, planned - self._litres_used)
+                self._message = f"incomplete: {remaining:.2f} L of {planned:.2f} L was not sprayed"
+            else:
+                self._message = (
+                    f"{outcome.replace('_', ' ')}: {self._litres_used:.2f}/{planned:.2f} L sprayed"
+                )
         elif self.state == MissionState.PAUSED:
             self._message = "paused"
-        elif self.state == MissionState.DONE:
-            self._message = "mission complete"
         return MissionStatus(
             mission_id=self.mission_id,
             state=self.state.value,
@@ -1449,6 +1536,7 @@ class Mission:
             safety_events=list(self._safety_events[-20:]),
             totals=totals,
             message=self._message,
+            outcome=outcome,
             updated_at=f"{self.clock.time:.3f}",
         )
 

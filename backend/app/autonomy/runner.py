@@ -15,6 +15,8 @@ import asyncio
 import logging
 import threading
 import time
+import tomllib
+from pathlib import Path
 from typing import Any, Callable
 
 from app.autonomy.flight_log import MISSIONS_DIR
@@ -23,11 +25,21 @@ from app.autonomy.models import MissionPlan
 from app.autonomy.vehicle import SimVehicle, Vehicle
 
 TICK_S = 0.1
+
+_CONFIG_PATH = Path(__file__).resolve().parents[2] / "drone_config.toml"
+
+
+def _config_tank_capacity_l() -> float:
+    """Tank size from drone_config.toml (never scaled up to the plan volume)."""
+    try:
+        with _CONFIG_PATH.open("rb") as fh:
+            return float(tomllib.load(fh).get("tank_capacity_l", 10.0))
+    except Exception:  # noqa: BLE001 - fall back to the shipped 10 L
+        return 10.0
 FINAL_STATES = frozenset(
     {
         MissionState.DONE,
         MissionState.FAILED,
-        MissionState.ABORT_RTL,
     }
 )
 
@@ -123,7 +135,7 @@ class MissionRunner:
         with self._lock:
             if self.running:
                 raise RuntimeError("a mission is already running")
-            vehicle = SimVehicle(field=plan.field, tank_capacity_l=max(10.0, plan.litres_l))
+            vehicle = SimVehicle(field=plan.field, tank_capacity_l=_config_tank_capacity_l())
             # SimVehicle.connect() is async; run it on a private loop.
             asyncio.run(vehicle.connect())
             mission = Mission(
