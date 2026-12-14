@@ -1,5 +1,5 @@
 import { API_BASE, apiGet, apiPost } from "../api";
-import type { FieldDef, LogResponse, MissionStatus, PlanResponse } from "./types";
+import type { FieldDef, LogResponse, MissionStatus, PlanResponse, Telemetry } from "./types";
 
 export type PlanMode = "full_coverage" | "spot_spray" | "survey";
 
@@ -23,15 +23,47 @@ export interface StartResponse {
 export type ControlAction = "pause" | "resume" | "stop" | "return-home";
 
 export function parseTargets(raw: string): Array<[number, number]> {
+  // One "x,y" (or "x y") pair per line; ";" also separates pairs.  Lines
+  // without two finite numbers are skipped.
   const targets: Array<[number, number]> = [];
-  for (const line of raw.split(/[\n,;/]+/)) {
-    const parts = line.trim().split(/\s+/);
+  for (const line of raw.split(/[\n;]+/)) {
+    const parts = line.trim().split(/[\s,]+/).filter((part) => part.length > 0);
     if (parts.length < 2) continue;
     const x = Number(parts[0]);
     const y = Number(parts[1]);
     if (Number.isFinite(x) && Number.isFinite(y)) targets.push([x, y]);
   }
   return targets;
+}
+
+const TERMINAL_STATES = new Set([
+  "DONE",
+  "FAILED",
+  "ABORT_RTL",
+  "EMERGENCY_LAND",
+  "LANDING",
+]);
+
+export function isTerminalState(state: string | undefined): boolean {
+  return state !== undefined && TERMINAL_STATES.has(state);
+}
+
+export function isFinalState(state: string | undefined): boolean {
+  // DONE/FAILED end the mission; ABORT_RTL/EMERGENCY_LAND/LANDING still fly
+  // (and still change the outcome), so the panel keeps polling through them.
+  return state === "DONE" || state === "FAILED";
+}
+
+export function formatOutcome(outcome: string | undefined): string {
+  if (!outcome) return "Not finished";
+  const words = outcome.replace(/_/g, " ").trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export function windFromTelemetry(telemetry: Telemetry | null | undefined): number | null {
+  const raw = telemetry?.extra?.["wind_speed_mps"];
+  const value = typeof raw === "string" ? Number(raw) : (raw as number | undefined);
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 export const missionApi = {

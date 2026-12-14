@@ -8,6 +8,7 @@ export interface Telemetry {
   armed?: boolean;
   speed_mps?: number;
   link_age_s?: number;
+  extra?: Record<string, unknown>;
 }
 
 export interface MissionTotals {
@@ -15,6 +16,10 @@ export interface MissionTotals {
   litres_l: number;
   duration_min: number;
   distance_m: number;
+  plants_treated?: number;
+  refills?: number;
+  battery_swaps?: number;
+  coverage_pct?: number;
   min_battery_pct: number;
   final_state: string;
   [key: string]: unknown;
@@ -30,6 +35,7 @@ export interface MissionStatus {
   totals?: MissionTotals | null;
   safety_events?: string[];
   message?: string;
+  outcome?: string;
 }
 
 export interface PlanWaypoint {

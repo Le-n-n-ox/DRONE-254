@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { missionApi, parseTargets, type ControlAction, type PlanMode } from "./client";
+import {
+  formatOutcome,
+  isFinalState,
+  isTerminalState,
+  missionApi,
+  parseTargets,
+  windFromTelemetry,
+  type ControlAction,
+  type PlanMode,
+} from "./client";
 import type { FieldDef, MissionStatus, MissionTotals, PlanResponse } from "./types";
 
 interface MissionControlProps {
@@ -11,14 +20,6 @@ const MODES: Array<{ value: PlanMode; label: string }> = [
   { value: "spot_spray", label: "Spot spray" },
   { value: "survey", label: "Survey" },
 ];
-
-const TERMINAL_STATES = new Set([
-  "DONE",
-  "FAILED",
-  "ABORT_RTL",
-  "EMERGENCY_LAND",
-  "LANDING",
-]);
 
 function message(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -40,7 +41,8 @@ export function MissionControl({ onClose }: MissionControlProps) {
   const [error, setError] = useState("");
   const logMissionId = useRef<string | null>(null);
 
-  const active = Boolean(status?.mission_id) && !TERMINAL_STATES.has(status?.state ?? "");
+  const active = Boolean(status?.mission_id) && !isTerminalState(status?.state);
+  const polling = Boolean(status?.mission_id) && !isFinalState(status?.state);
 
   const refresh = useCallback(async () => {
     try {
@@ -68,12 +70,12 @@ export function MissionControl({ onClose }: MissionControlProps) {
   }, []);
 
   useEffect(() => {
-    if (!active) return;
+    if (!polling) return;
     const timer = window.setInterval(() => {
       void refresh();
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [active, refresh]);
+  }, [polling, refresh]);
 
   const handlePlan = async () => {
     setBusy(true);
@@ -126,7 +128,10 @@ export function MissionControl({ onClose }: MissionControlProps) {
 
   const telemetry = status?.telemetry ?? null;
   const logTotals = log?.totals ?? null;
-  const finished = Boolean(status) && TERMINAL_STATES.has(status?.state ?? "");
+  const finished = Boolean(status) && isTerminalState(status?.state);
+  const wind = windFromTelemetry(telemetry);
+  const coverage = status?.totals?.coverage_pct;
+  const safetyEvents = status?.safety_events ?? [];
 
   return (
     <div className="mission-backdrop" role="dialog" aria-label="Mission control">
@@ -161,7 +166,14 @@ export function MissionControl({ onClose }: MissionControlProps) {
             <div className="mission-meta">
               <span>Field: {status.field_id ?? "-"}</span>
               <span>Plan: {status.plan_id ?? "-"}</span>
+              {coverage !== undefined ? <span>Coverage: {coverage.toFixed(1)}%</span> : null}
             </div>
+            {status.message ? <div className="mission-meta">{status.message}</div> : null}
+            {safetyEvents.length > 0 ? (
+              <div className="mission-safety" role="status">
+                Safety: {safetyEvents.join(" · ")}
+              </div>
+            ) : null}
             {telemetry ? (
               <div className="mission-telemetry">
                 <span>
@@ -178,6 +190,7 @@ export function MissionControl({ onClose }: MissionControlProps) {
                 {telemetry.link_age_s !== undefined ? (
                   <span>Link {telemetry.link_age_s.toFixed(1)} s</span>
                 ) : null}
+                {wind !== null ? <span>Wind {wind.toFixed(1)} m/s</span> : null}
               </div>
             ) : (
               <div className="mission-meta">Waiting for telemetry…</div>
@@ -241,12 +254,17 @@ export function MissionControl({ onClose }: MissionControlProps) {
           <>
             <div className="mission-state">
               <span className="mission-state-name">{status.state}</span>
-              <span className="mission-progress">Mission finished</span>
+              <span className="mission-progress">
+                Mission {isFinalState(status.state) ? "finished" : "ending"}:{" "}
+                {formatOutcome(status.outcome)}
+              </span>
             </div>
+            {status.message ? <div className="mission-meta">{status.message}</div> : null}
             {status.totals ? (
               <div className="mission-totals">
                 Area {status.totals.area_ha.toFixed(3)} ha · Litres{" "}
                 {status.totals.litres_l.toFixed(2)} L · Distance {status.totals.distance_m.toFixed(0)} m ·
+                Coverage {(status.totals.coverage_pct ?? 0).toFixed(1)}% ·
                 Min battery {status.totals.min_battery_pct.toFixed(0)}%
               </div>
             ) : null}

@@ -2051,7 +2051,13 @@ class Mission:
             return "paused"
         if self.state == MissionState.FAILED:
             return "failed"
-        if self.state == MissionState.DONE:
+        # A decided end shows while the drone is still landing: the panel
+        # polls /status and the runner clears within ms of DONE, so "running"
+        # until touchdown would hide the outcome.  LANDING is the same
+        # uninterruptible epilogue, with the numbers already final.
+        if self._end_reason and self.state != MissionState.DONE:
+            return self._end_reason
+        if self.state == MissionState.DONE or self.state == MissionState.LANDING:
             if self._end_reason:
                 return self._end_reason
             if self.plan.mode == MissionMode.SPOT_SPRAY:

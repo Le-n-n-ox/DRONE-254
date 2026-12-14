@@ -410,3 +410,41 @@ def test_restart_while_paused_resumes_and_completes(tmp_path) -> None:
         assert resumed.coverage.coverage_pct >= 98.0
     finally:
         resumed.close()
+
+# ---------------------------------------------------------------------------
+# Round-2 step 4: the outcome is decided before DONE
+# ---------------------------------------------------------------------------
+def test_outcome_reports_decided_end_reason_before_done() -> None:
+    """The panel polls /status and the runner clears within ms of DONE, so a
+    decided outcome must show while the drone is still landing: stop() reads
+    stopped_by_operator from EMERGENCY_LAND, and the normal path reads the
+    final computed outcome from LANDING (never "running" on the way down)."""
+    plan = small_plan()
+    vehicle = SimVehicle(field=plan.field, tank_capacity_l=10.0, tank_l=10.0)
+    asyncio.run(vehicle.connect())
+    mission = Mission(plan, vehicle, VirtualClock(0), log=None)
+    try:
+        mission.start()
+        assert tick_until(
+            mission,
+            lambda: mission.state == MissionState.SPRAYING and vehicle.pump_on,
+            6000,
+        ), "mission never started spraying"
+        assert mission.status().outcome == "running"
+        mission.stop()
+        assert mission.state == MissionState.EMERGENCY_LAND
+        assert mission.status().outcome == "stopped_by_operator"
+    finally:
+        mission.close()
+
+    vehicle2 = SimVehicle(field=plan.field, tank_capacity_l=10.0, tank_l=10.0)
+    asyncio.run(vehicle2.connect())
+    landed = Mission(plan, vehicle2, VirtualClock(0), log=None)
+    try:
+        landed.start()
+        assert tick_until(
+            landed, lambda: landed.state == MissionState.LANDING, 100000
+        ), "mission never reached LANDING"
+        assert landed.status().outcome == "completed"
+    finally:
+        landed.close()

@@ -282,6 +282,15 @@ canvas {
   transition: width 0.3s ease;
 }
 
+.mission-safety {
+  margin: 4px 0;
+  padding: 4px 8px;
+  background: #4a3a10;
+  border: 1px solid #aa6;
+  border-radius: 4px;
+  color: #ffe9a8;
+}
+
 .mission-meta,
 .mission-telemetry,
 .mission-totals {

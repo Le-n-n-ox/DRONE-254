@@ -23,10 +23,19 @@ test("mission control plans, starts, reports status, and stops", async ({ page }
 
   await page.getByRole("button", { name: "Approve and start" }).click();
   await expect(page.locator("#mission-panel")).toContainText("TAKEOFF", { timeout: 30000 });
+  await expect(page.locator("#mission-panel")).toContainText("Wind", { timeout: 30000 });
+  await expect(page.locator("#mission-panel")).toContainText("Coverage:", { timeout: 30000 });
+
+  await page.getByRole("button", { name: "Pause", exact: true }).click();
+  await expect(page.locator("#mission-panel")).toContainText("PAUSED", { timeout: 30000 });
+  await page.getByRole("button", { name: "Resume", exact: true }).click();
+  await expect(page.locator("#mission-panel")).not.toContainText("PAUSED", { timeout: 30000 });
 
   await page.getByRole("button", { name: /Stop \(land\)/ }).click();
-  await expect(page.locator("#mission-panel")).toContainText(/DONE|FAILED|Mission finished/, {
-    timeout: 30000,
+  // "ending" while it lands, "finished" if a poll catches DONE: either way
+  // the decided outcome shows (the runner clears within ms of touchdown).
+  await expect(page.locator("#mission-panel")).toContainText("Stopped by operator", {
+    timeout: 60000,
   });
   if ((await page.locator("#mission-plan").count()) === 0) {
     await page.getByRole("button", { name: "New mission" }).click();
