@@ -59,7 +59,12 @@ export default function App() {
       </div>
       <Subtitle text={subtitle.text} visible={subtitle.visible} />
       <ComparePanel stats={hud.compare} />
-      {missionOpen ? <MissionControl onClose={() => setMissionOpen(false)} /> : null}
+      {missionOpen ? (
+        <MissionControl
+          onClose={() => setMissionOpen(false)}
+          onSpeak={(key, vars) => game?.say(key, { p: 2, vars })}
+        />
+      ) : null}
     </div>
   );
 }

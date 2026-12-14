@@ -147,3 +147,17 @@ async def test_relay_pump_uses_relay_command() -> None:
         await vehicle.disconnect()
     finally:
         peer.stop()
+
+@pytest.mark.asyncio
+async def test_connect_ignores_own_heartbeat_echo() -> None:
+    """Round-2 step 6 (SITL attempt): with no peer on the UDP port, our own
+    heartbeat echoes back to our socket.  connect() must not mistake it for
+    a vehicle: target 255.1 is us, so this must time out, not "connect"."""
+    vehicle = MavlinkVehicle(
+        "udpclient:127.0.0.1:14559",
+        origin_lat=LAT,
+        origin_lon=LON,
+        connect_timeout_s=0.5,
+    )
+    with pytest.raises(VehicleError, match="no heartbeat"):
+        await vehicle.connect()

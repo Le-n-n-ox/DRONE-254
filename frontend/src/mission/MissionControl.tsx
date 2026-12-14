@@ -5,6 +5,8 @@ import {
   isTerminalState,
   missionApi,
   parseTargets,
+  voiceCueForOutcome,
+  voiceKeyForControl,
   windFromTelemetry,
   type ControlAction,
   type PlanMode,
@@ -13,6 +15,7 @@ import type { FieldDef, MissionStatus, MissionTotals, PlanResponse } from "./typ
 
 interface MissionControlProps {
   onClose: () => void;
+  onSpeak?: (key: string, vars?: Record<string, string>) => void;
 }
 
 const MODES: Array<{ value: PlanMode; label: string }> = [
@@ -26,7 +29,7 @@ function message(error: unknown): string {
   return String(error);
 }
 
-export function MissionControl({ onClose }: MissionControlProps) {
+export function MissionControl({ onClose, onSpeak }: MissionControlProps) {
   const [fields, setFields] = useState<FieldDef[]>([]);
   const [fieldId, setFieldId] = useState("demo");
   const [mode, setMode] = useState<PlanMode>("full_coverage");
@@ -40,6 +43,8 @@ export function MissionControl({ onClose }: MissionControlProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const logMissionId = useRef<string | null>(null);
+  const operatorEnded = useRef(false);
+  const wasFinished = useRef(false);
 
   const active = Boolean(status?.mission_id) && !isTerminalState(status?.state);
   const polling = Boolean(status?.mission_id) && !isFinalState(status?.state);
@@ -77,6 +82,16 @@ export function MissionControl({ onClose }: MissionControlProps) {
     return () => window.clearInterval(timer);
   }, [polling, refresh]);
 
+  const finished = Boolean(status) && isTerminalState(status?.state);
+  useEffect(() => {
+    // Announce an autonomous finish once; stop/return-home spoke already.
+    if (finished && !wasFinished.current && !operatorEnded.current && status) {
+      const cue = voiceCueForOutcome(status.outcome, status.totals?.coverage_pct);
+      onSpeak?.(cue.key, cue.vars);
+    }
+    wasFinished.current = finished;
+  }, [finished, status, onSpeak]);
+
   const handlePlan = async () => {
     setBusy(true);
     setError("");
@@ -105,6 +120,9 @@ export function MissionControl({ onClose }: MissionControlProps) {
     try {
       await missionApi.start(plan.plan.id, plan.approval_id);
       setPlan(null);
+      operatorEnded.current = false;
+      wasFinished.current = false;
+      onSpeak?.("mission_start");
       await refresh();
     } catch (err) {
       setError(message(err));
@@ -118,6 +136,8 @@ export function MissionControl({ onClose }: MissionControlProps) {
     setError("");
     try {
       await missionApi.control(action);
+      if (action === "stop" || action === "return-home") operatorEnded.current = true;
+      onSpeak?.(voiceKeyForControl(action));
       await refresh();
     } catch (err) {
       setError(message(err));
@@ -128,7 +148,6 @@ export function MissionControl({ onClose }: MissionControlProps) {
 
   const telemetry = status?.telemetry ?? null;
   const logTotals = log?.totals ?? null;
-  const finished = Boolean(status) && isTerminalState(status?.state);
   const wind = windFromTelemetry(telemetry);
   const coverage = status?.totals?.coverage_pct;
   const safetyEvents = status?.safety_events ?? [];
@@ -275,6 +294,8 @@ export function MissionControl({ onClose }: MissionControlProps) {
                   setStatus(null);
                   setLog(null);
                   logMissionId.current = null;
+                  operatorEnded.current = false;
+                  wasFinished.current = false;
                 }}
               >
                 New mission

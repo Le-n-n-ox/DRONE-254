@@ -86,5 +86,13 @@
   "tractorDone": "Trekta imemaliza, lakini angalia mimea yote iliyoharibika!",
   "mpSent": "Ombi la malipo limetumwa! Angalia simu yako na uweke PIN ya M-Pesa.",
   "mpPaid": "[excited] Asante sana! Malipo ya M-Pesa yamepokelewa.",
-  "mpFail": "Pole, malipo hayakukamilika. Jaribu tena, rafiki."
+  "mpFail": "Pole, malipo hayakukamilika. Jaribu tena, rafiki.",
+  "mission_start": "[excited] Misheni imeanza! Nitafuata njia yenyewe, tulia tu.",
+  "mission_pause": "Misheni imesimamishwa. Ninasubiri hapa angani.",
+  "mission_resume": "Sawa, tunaendelea na misheni!",
+  "mission_stop": "Misheni imesitishwa. Ninatua hapa hapa.",
+  "mission_home": "Ninarudi nyumbani. Misheni imekoma.",
+  "mission_done": "[excited] Misheni imekamilika! Nimefunika asilimia {cov} ya shamba.",
+  "mission_early": "Nimerudi nyumbani mapema. Nimefunika asilimia {cov} ya shamba.",
+  "mission_fail": "Pole sana, misheni imeshindikana. Hebu tuipange upya."
 }

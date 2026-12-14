@@ -66,6 +66,34 @@ export function windFromTelemetry(telemetry: Telemetry | null | undefined): numb
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+export interface VoiceCue {
+  key: string;
+  vars?: Record<string, string>;
+}
+
+/** Voice line for an operator control action (spoken when the action lands). */
+export function voiceKeyForControl(action: ControlAction): string {
+  if (action === "pause") return "mission_pause";
+  if (action === "resume") return "mission_resume";
+  if (action === "stop") return "mission_stop";
+  return "mission_home";
+}
+
+/**
+ * Voice line for an autonomously finished mission, with the coverage for the
+ * {cov} slot.  The caller speaks it once when the mission finishes on its
+ * own; operator stop/return-home already spoke their own lines.
+ */
+export function voiceCueForOutcome(
+  outcome: string | undefined,
+  coveragePct: number | undefined,
+): VoiceCue {
+  const cov = String(Math.round(coveragePct ?? 0));
+  if (outcome === "completed") return { key: "mission_done", vars: { cov } };
+  if (outcome === "failed" || outcome === "incomplete") return { key: "mission_fail" };
+  return { key: "mission_early", vars: { cov } };
+}
+
 export const missionApi = {
   fields: () => apiGet<FieldDef[]>("/api/fields"),
   plan: (body: PlanRequest) => apiPost<PlanResponse>("/api/mission/plan", body),

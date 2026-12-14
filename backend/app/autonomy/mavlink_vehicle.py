@@ -42,6 +42,11 @@ _POSITION_ONLY_MASK = 0x0FF8
 
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1", "0:0:0:0:0:0:0:1"}
 
+# Our own MAVLink identity (a ground station): heartbeats from it are our own
+# echo on a UDP socket, never a peer.
+_OUR_SYSTEM_ID = 255
+_OUR_COMPONENT_ID = 1
+
 # MAVLink command ids (verified against the installed pymavlink).
 _CMD_ARM_DISARM = 400
 _CMD_DO_SET_MODE = 176
@@ -171,7 +176,9 @@ class MavlinkVehicle(Vehicle):
             target = f"tcp:{host}:{port}"
         else:
             target = f"udpout:{host}:{port}"
-        master = mavutil.mavlink_connection(target, source_system=255, source_component=1, baud=57600)
+        master = mavutil.mavlink_connection(
+            target, source_system=_OUR_SYSTEM_ID, source_component=_OUR_COMPONENT_ID, baud=57600
+        )
         self._master = master
         self._last_message_s = self._clock()
         return master
@@ -188,11 +195,21 @@ class MavlinkVehicle(Vehicle):
         deadline = self._clock() + self.connect_timeout_s
         heartbeat = None
         while self._clock() < deadline:
-            heartbeat = master.recv_match(type="HEARTBEAT", blocking=False)
-            if heartbeat is not None:
-                break
-            await asyncio.sleep(0.02)
+            candidate = master.recv_match(type="HEARTBEAT", blocking=False)
+            if candidate is None:
+                await asyncio.sleep(0.02)
+                continue
+            if int(candidate.get_srcSystem()) == _OUR_SYSTEM_ID and int(
+                candidate.get_srcComponent()
+            ) == _OUR_COMPONENT_ID:
+                continue  # our own heartbeat echoing back, not a peer
+            heartbeat = candidate
+            break
         if heartbeat is None:
+            try:
+                master.close()
+            finally:
+                self._master = None
             raise VehicleError(f"no heartbeat from {host}:{port} within {self.connect_timeout_s}s")
         master.target_system = heartbeat.get_srcSystem()
         master.target_component = heartbeat.get_srcComponent()

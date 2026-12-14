@@ -235,3 +235,73 @@ async def test_key_never_in_response_or_error():
         assert secret not in str(adv.last_status)
     finally:
         ai_advisor.config.nvidia_settings = original  # type: ignore[assignment]
+
+# ---------------------------------------------------------------------------
+# Round-2 step 6: live smoke over real localhost HTTP (no mocks)
+# ---------------------------------------------------------------------------
+class _StubNVIDIA:
+    """A stub NVIDIA chat endpoint on a real localhost socket."""
+
+    def __init__(self, content: str) -> None:
+        import json as _json
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        body = _json.dumps(payload(content)).encode()
+        seen: dict[str, str] = {}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802 - stdlib name
+                length = int(self.headers.get("Content-Length", 0))
+                self.rfile.read(length)
+                seen["path"] = self.path
+                seen["auth"] = self.headers.get("Authorization", "")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.seen = seen
+        import threading
+
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    @property
+    def base_url(self) -> str:
+        host, port = self._server.server_address
+        return f"http://{host}:{port}"
+
+    def __enter__(self) -> "_StubNVIDIA":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self._server.shutdown()
+        self._thread.join(timeout=10)
+
+
+async def test_live_localhost_smoke_round_trip(monkeypatch):
+    """Real sockets, real JSON: the advisor talks to a stub NVIDIA endpoint
+    over localhost HTTP with no respx mocks anywhere in the path."""
+    monkeypatch.setattr(ai_advisor.config, "nvidia_settings", lambda: (KEY, BASE, MODEL, 30))
+    with _StubNVIDIA(
+        '{"action":"spray_full","field_id":"demo","rate_l_per_ha":10}'
+    ) as stub:
+        monkeypatch.setattr(
+            ai_advisor.config, "nvidia_settings", lambda: (KEY, stub.base_url, MODEL, 30)
+        )
+        adv = advisor()
+        draft = await adv.plan_from_text(
+            "spray the whole demo field",
+            field_id="demo",
+            allowed_fields=["demo"],
+            allowed_zones=[],
+        )
+    assert draft["action"] == "spray_full"
+    assert draft["field_id"] == "demo"
+    assert stub.seen["path"] == "/v1/chat/completions"
+    assert stub.seen["auth"] == f"Bearer {KEY}"

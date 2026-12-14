@@ -17,12 +17,14 @@ def _walk(value):
         yield value
 
 
-def test_voice_lines_json_has_54_fixed_lines_and_are_cached() -> None:
+def test_voice_lines_json_has_60_fixed_lines_and_are_cached() -> None:
     path = config.ROOT / "frontend" / "src" / "voice" / "voiceLines.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     texts = [t for t in _walk(data) if isinstance(t, str) and "{" not in t]
 
-    assert len(texts) == 54
+    # 54 game lines plus the 6 fixed mission lines from round-2 step 6
+    # (mission_start/pause/resume/stop/home/fail; done/early carry {cov}).
+    assert len(texts) == 60
 
     missing = [
         t

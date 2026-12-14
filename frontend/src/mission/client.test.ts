@@ -4,8 +4,11 @@ import {
   isFinalState,
   isTerminalState,
   parseTargets,
+  voiceCueForOutcome,
+  voiceKeyForControl,
   windFromTelemetry,
 } from "./client";
+import voiceLines from "../voice/voiceLines.json";
 import type { Telemetry } from "./types";
 
 describe("parseTargets", () => {
@@ -78,6 +81,69 @@ describe("formatOutcome", () => {
   test("missing outcome is not finished", () => {
     expect(formatOutcome(undefined)).toBe("Not finished");
     expect(formatOutcome("")).toBe("Not finished");
+  });
+});
+
+describe("voiceKeyForControl", () => {
+  test("maps each control action to its line", () => {
+    expect(voiceKeyForControl("pause")).toBe("mission_pause");
+    expect(voiceKeyForControl("resume")).toBe("mission_resume");
+    expect(voiceKeyForControl("stop")).toBe("mission_stop");
+    expect(voiceKeyForControl("return-home")).toBe("mission_home");
+  });
+});
+
+describe("voiceCueForOutcome", () => {
+  test("completed announces with coverage", () => {
+    expect(voiceCueForOutcome("completed", 97.4)).toEqual({
+      key: "mission_done",
+      vars: { cov: "97" },
+    });
+  });
+
+  test("early safety ends announce with coverage", () => {
+    expect(voiceCueForOutcome("returned_early", 61.2)).toEqual({
+      key: "mission_early",
+      vars: { cov: "61" },
+    });
+    expect(voiceCueForOutcome("aborted_by_safety", 0)).toEqual({
+      key: "mission_early",
+      vars: { cov: "0" },
+    });
+  });
+
+  test("failures announce without coverage", () => {
+    expect(voiceCueForOutcome("failed", 50)).toEqual({ key: "mission_fail" });
+    expect(voiceCueForOutcome("incomplete", 80)).toEqual({ key: "mission_fail" });
+  });
+
+  test("missing coverage reads as zero", () => {
+    expect(voiceCueForOutcome("completed", undefined)).toEqual({
+      key: "mission_done",
+      vars: { cov: "0" },
+    });
+  });
+});
+
+describe("mission voice lines exist", () => {
+  test("every cue key resolves to a non-empty line", () => {
+    const lines = voiceLines as Record<string, string[] | string>;
+    const keys = [
+      "mission_start",
+      voiceKeyForControl("pause"),
+      voiceKeyForControl("resume"),
+      voiceKeyForControl("stop"),
+      voiceKeyForControl("return-home"),
+      voiceCueForOutcome("completed", 99).key,
+      voiceCueForOutcome("returned_early", 50).key,
+      voiceCueForOutcome("failed", 0).key,
+    ];
+    expect(new Set(keys).size).toBe(keys.length);
+    for (const key of keys) {
+      const entry = lines[key];
+      const text = Array.isArray(entry) ? entry[0] : entry;
+      expect(typeof text === "string" && (text as string).length > 0).toBe(true);
+    }
   });
 });
 
