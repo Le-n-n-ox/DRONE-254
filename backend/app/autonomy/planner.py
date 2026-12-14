@@ -19,10 +19,12 @@ avoids it outright).  Every spray waypoint carries ``spray=True`` and sits at
 Estimates
 ---------
 ``distance_m`` is the horizontal length of the waypoint path,
-``duration_s = distance_m / speed_mps``,
+``duration_s = distance_m / speed_mps`` times ``DURATION_FACTOR`` (1.5, for
+takeoff, landing, settles, turns and service trips),
 ``litres_l = sprayable_hectares * rate_l_per_ha`` (full coverage), refills come
-from the 10 L tank and battery swaps from the 25 minute per-battery mission
-limit in ``drone_config.toml`` / the autonomy brief.
+from the ``tank_capacity_l`` argument (default 10 L) and battery swaps from the
+25 minute per-battery mission limit in ``drone_config.toml`` / the autonomy
+brief.
 
 Spot spray
 ----------
@@ -52,15 +54,28 @@ Action = Literal["transit", "spray", "refill", "return", "hold"]
 TANK_CAPACITY_L = 10.0
 #: 25 minutes per battery (HERMES_AUTONOMY_PROMPT.md section 3).
 BATTERY_FLIGHT_S = 25.0 * 60.0
-#: Default row overlap from the vehicle configuration.
-DEFAULT_OVERLAP = 0.10
+#: Default row overlap.  Round-2 review decision: 2 %, not 10 %.  Adjacent
+#: swaths overlap by this share of the swath, so the sprayed litres exceed the
+#: planned litres by ~1/(1-overlap) and that share of the field is truly
+#: double-sprayed.  10 % put both the applied rate (+11 %) and the
+#: double-sprayed area (~10 %) outside the brief's limits (+-10 % rate, <5 %
+#: double-sprayed).  2 % keeps the rate at ~+3 % and the true double-sprayed
+#: area at ~3 % (overlap strips plus shadow-fill bands), inside both limits
+#: with margin, while the 0.08 m strips still overlap enough to cover fully
+#: (see drone_config.toml [spray]).  Note the 0.5 m coverage grid counts a
+#: whole cell row (0.9 % of the demo field) whenever a strip crosses it, so the
+#: measured double-sprayed share is lumpy by nature; 2 % keeps even unlucky
+#: grid phases under the limit.
+DEFAULT_OVERLAP = 0.02
 #: Square metres per hectare.
 SQUARE_METRES_PER_HECTARE = 10_000.0
 #: Keep spray waypoints this far clear of field/zone edges (metres).
 ZONE_BUFFER_M = 0.05
-#: Spacing between spray waypoints along a row (metres).  Keeps every cell of a
-#: 0.5 m coverage grid within half a swath of a spray waypoint.
-SAMPLE_STEP_M = 1.0
+#: Spray rows are emitted as segment endpoints only (no intermediate samples).
+#: The drone flies straight lines, so dense samples only slow it down (the
+#: vehicle brakes for every waypoint): endpoints fly ~3x faster with identical
+#: geometry.  Plan-coverage checks measure cells within half a swath of the
+#: flown segments, and the mission gates the pump by actual position.
 
 
 @dataclass(frozen=True)
@@ -306,12 +321,25 @@ def _layout_rows_for_angle(
     return rows
 
 
-def _choose_rows(field: FieldDef, swath_m: float, overlap: float, buffer_m: float = ZONE_BUFFER_M) -> list[_Row]:
-    """Pick the row orientation with the fewest turns (then the shortest length)."""
+def _choose_rows(
+    field: FieldDef,
+    swath_m: float,
+    overlap: float,
+    buffer_m: float = ZONE_BUFFER_M,
+    *,
+    fills: bool = True,
+) -> list[_Row]:
+    """Pick the row orientation with the fewest turns (then the shortest length).
+
+    ``fills=False`` skips the shadow-fill rows: swarm splits and surveys use
+    the base rows (fills interleave between rows and would break the swarm
+    separation lanes; surveys never spray).
+    """
     base_angle = _min_rotated_angle(field.boundary)
     candidates = {0.0, 90.0, base_angle, (base_angle + 90.0) % 180.0}
     best_rows: list[_Row] | None = None
     best_key: tuple[float, float, float] | None = None
+    best_angle = 0.0
     for angle in sorted(candidates):
         rows = _layout_rows_for_angle(field, angle, swath_m, overlap, buffer_m)
         if not rows:
@@ -327,9 +355,223 @@ def _choose_rows(field: FieldDef, swath_m: float, overlap: float, buffer_m: floa
         if best_key is None or key < best_key:
             best_key = key
             best_rows = rows
+            best_angle = angle
     if best_rows is None:
         raise FieldError(f"field '{field.id}' has no sprayable rows")
-    return best_rows
+    if not fills:
+        return best_rows
+    return _with_shadow_fills(field, best_rows, swath_m, overlap, best_angle, buffer_m)
+
+
+#: Grid used to find shadow cells the row pattern misses (metres).
+_SHADOW_CELL_M = 0.5
+#: Only shadow clusters this long (metres) earn a fill row; smaller slivers
+#: stay uncovered but are far below the brief's largest-gap limit.
+_FILL_MIN_LONGEST_M = 2.0
+#: Fill rounds: one round covers the zone shadows; a second catches anything a
+#: fill row itself shadowed (practically nothing, but bounded).
+_FILL_ROUNDS = 2
+
+
+def _is_convex(polygon: Sequence[Point]) -> bool:
+    """True when a polygon is convex (consistent turn direction)."""
+    count = len(polygon)
+    if count < 3:
+        return False
+    sign = 0.0
+    for index in range(count):
+        x0, y0 = polygon[index]
+        x1, y1 = polygon[(index + 1) % count]
+        x2, y2 = polygon[(index + 2) % count]
+        cross = (x1 - x0) * (y2 - y1) - (y1 - y0) * (x2 - x1)
+        if abs(cross) > 1e-12:
+            if sign == 0.0:
+                sign = 1.0 if cross > 0 else -1.0
+            elif (cross > 0) != (sign > 0):
+                return False
+    return True
+
+
+def _point_segment_distance(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float:
+    dx, dy = bx - ax, by - ay
+    length_sq = dx * dx + dy * dy
+    if length_sq <= 1e-18:
+        return math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / length_sq))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def _with_shadow_fills(
+    field: FieldDef,
+    rows: list[_Row],
+    swath_m: float,
+    overlap: float,
+    angle_deg: float,
+    buffer_m: float,
+) -> list[_Row]:
+    """Append short fill rows over shadow clusters the row pattern misses.
+
+    Where a row splits around a no-spray zone, the cells just past the zone
+    (between the split row and its neighbour) can lie beyond half a swath of
+    every row.  Those shadows are long (the zone's width) and would fail the
+    brief's largest-gap limit, so each cluster earns its own short spray row
+    along the row direction.  Fills are ordinary rows: serpentine ordering,
+    swarm splits and estimates all treat them like the rest.
+    """
+    rows = list(rows)
+    pitch = swath_m * (1.0 - overlap)
+    if pitch <= 0.0:
+        return rows
+    if not field.no_spray_zones and _is_convex(field.boundary):
+        # No zones and a convex field: the row pattern cannot shadow anything
+        # (every sprayable cell sits between two rows at most a pitch apart),
+        # so skip the shadow scan entirely.
+        return rows
+    direction = (math.cos(math.radians(angle_deg)), math.sin(math.radians(angle_deg)))
+    origin = geo.polygon_centroid(field.boundary)
+    min_x, min_y, _, _ = geo.polygon_bounds(field.boundary)
+    for _ in range(_FILL_ROUNDS):
+        segments = [(s, e) for row in rows for s, e in row.segments]
+        clusters = _shadow_clusters(field, segments, swath_m)
+        big = [c for c in clusters if _cluster_longest_m(c) >= _FILL_MIN_LONGEST_M]
+        if not big:
+            return rows
+        for cluster in sorted(big, key=len, reverse=True):
+            lines = _fill_lines_world(cluster, min_x, min_y, direction, swath_m)
+            for line in lines:
+                a, b = line
+                for t0, t1 in _row_intervals(a, b, field.boundary,
+                                             [z.polygon for z in field.no_spray_zones], buffer_m):
+                    p0 = _point_at(a, b, t0)
+                    p1 = _point_at(a, b, t1)
+                    if _line_length(p0, p1) < 0.5:
+                        continue
+                    mid = ((p0[0] + p1[0]) / 2.0, (p0[1] + p1[1]) / 2.0)
+                    (rx, ry) = geo.rotate_polygon([mid], -angle_deg, origin)[0]
+                    rows.append(_Row(sweep=ry, segments=((p0, p1),)))
+    return rows
+
+
+def _shadow_clusters(
+    field: FieldDef,
+    segments: list[tuple[Point, Point]],
+    swath_m: float,
+) -> list[list[tuple[int, int]]]:
+    """Groups (4-connected) of sprayable 0.5 m cells beyond half a swath of
+    every segment, as grid indexes into a field-bounds grid."""
+    min_x, min_y, max_x, max_y = geo.polygon_bounds(field.boundary)
+    cell = _SHADOW_CELL_M
+    radius = swath_m / 2.0
+    zones = [zone.polygon for zone in field.no_spray_zones]
+    # Segment bounding boxes (grown by the swath) for a fast reject.
+    boxes = [
+        (
+            min(ax, bx) - radius, min(ay, by) - radius,
+            max(ax, bx) + radius, max(ay, by) + radius,
+            ax, ay, bx, by,
+        )
+        for (ax, ay), (bx, by) in segments
+    ]
+    uncovered: set[tuple[int, int]] = set()
+    ix = 0
+    x = min_x + 0.5 * cell
+    while x <= max_x:
+        y = min_y + 0.5 * cell
+        iy = 0
+        while y <= max_y:
+            if geo.point_in_polygon((x, y), field.boundary) and not any(
+                geo.point_in_polygon((x, y), zone) for zone in zones
+            ):
+                covered = False
+                for x0, y0, x1, y1, ax, ay, bx, by in boxes:
+                    if x < x0 or x > x1 or y < y0 or y > y1:
+                        continue
+                    if _point_segment_distance(x, y, ax, ay, bx, by) <= radius + 1e-9:
+                        covered = True
+                        break
+                if not covered:
+                    uncovered.add((ix, iy))
+            y += cell
+            iy += 1
+        x += cell
+        ix += 1
+    clusters: list[list[tuple[int, int]]] = []
+    while uncovered:
+        seed = uncovered.pop()
+        cluster = [seed]
+        stack = [seed]
+        while stack:
+            i, j = stack.pop()
+            for neighbour in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
+                if neighbour in uncovered:
+                    uncovered.discard(neighbour)
+                    cluster.append(neighbour)
+                    stack.append(neighbour)
+        clusters.append(cluster)
+    return clusters
+
+
+def _cluster_longest_m(cluster: list[tuple[int, int]]) -> float:
+    """Longest side of a cluster's bounding box, in metres."""
+    min_i = min(c[0] for c in cluster)
+    max_i = max(c[0] for c in cluster)
+    min_j = min(c[1] for c in cluster)
+    max_j = max(c[1] for c in cluster)
+    return max(max_i - min_i + 1, max_j - min_j + 1) * _SHADOW_CELL_M
+
+
+def _fill_lines_world(
+    cluster: list[tuple[int, int]],
+    min_x: float,
+    min_y: float,
+    direction: tuple[float, float],
+    swath_m: float,
+) -> list[tuple[Point, Point]]:
+    """Spray lines through a shadow cluster along the row direction (world m).
+
+    The cluster's span across the rows is covered with lines spaced a pitch
+    apart; each line spans the cluster along the rows plus half a swath of cap
+    at each end.
+    """
+    cell = _SHADOW_CELL_M
+    dx, dy = direction
+    length = math.hypot(dx, dy) or 1.0
+    ux, uy = dx / length, dy / length
+    # Across-rows unit vector.
+    vx, vy = -uy, ux
+    along: list[float] = []
+    across: list[float] = []
+    for i, j in cluster:
+        x = min_x + (i + 0.5) * cell
+        y = min_y + (j + 0.5) * cell
+        along.append(x * ux + y * uy)
+        across.append(x * vx + y * vy)
+    lo_along, hi_along = min(along), max(along)
+    lo_across, hi_across = min(across), max(across)
+    span = hi_across - lo_across
+    radius = swath_m / 2.0
+    # One swath covers 4 m across; a shadow narrower than that needs a single
+    # centred line, never two nearly-coincident lines (their overlap would
+    # double-spray the whole shadow).
+    if span <= swath_m:
+        centres = [(lo_across + hi_across) / 2.0]
+    else:
+        count = max(2, int(math.ceil(span / swath_m)))
+        inner = span - swath_m
+        step = inner / (count - 1)
+        centres = [lo_across + radius + step * k for k in range(count)]
+    # A short cap past the cluster ends: the endpoint spray discs (2 m radius)
+    # already cover well past the line ends, so a long cap only extends the
+    # double-sprayed band shared with the neighbouring rows.
+    cap = 0.5
+    lines: list[tuple[Point, Point]] = []
+    for centre in centres:
+        x0 = (lo_along - cap) * ux + centre * vx
+        y0 = (lo_along - cap) * uy + centre * vy
+        x1 = (hi_along + cap) * ux + centre * vx
+        y1 = (hi_along + cap) * uy + centre * vy
+        lines.append(((x0, y0), (x1, y1)))
+    return lines
 
 
 def _order_rows(rows: Sequence[_Row]) -> list[list[tuple[Point, Point]]]:
@@ -415,14 +657,6 @@ def _transit_points(
 # ---------------------------------------------------------------------------
 # Plan construction
 # ---------------------------------------------------------------------------
-def _sample_line(start: Point, end: Point, step_m: float) -> list[Point]:
-    length = _line_length(start, end)
-    if length <= step_m:
-        return [start, end]
-    count = int(math.ceil(length / step_m))
-    return [_lerp(start, end, index / count) for index in range(count + 1)]
-
-
 def _build_waypoints(
     field: FieldDef,
     ordered_rows: Sequence[Sequence[tuple[Point, Point]]],
@@ -457,11 +691,7 @@ def _build_waypoints(
                 if point == current:
                     continue
                 add(point[0], point[1], params.transit_height_m, False, "transit")
-            line_points = (
-                _sample_line(start, end, SAMPLE_STEP_M)
-                if spray
-                else [(start[0], start[1]), (end[0], end[1])]
-            )
+            line_points = [(start[0], start[1]), (end[0], end[1])]
             for point in line_points:
                 add(point[0], point[1], params.spray_height_m, spray, "spray" if spray else "transit")
             current = end
@@ -482,10 +712,13 @@ def _path_distance(waypoints: Sequence[Waypoint]) -> float:
     )
 
 
-def _refills_for(litres_l: float) -> int:
+def _refills_for(litres_l: float, tank_capacity_l: float = TANK_CAPACITY_L) -> int:
     if litres_l <= 0.0:
         return 0
-    return max(0, math.ceil(litres_l / TANK_CAPACITY_L - 1e-9) - 1)
+    tank = float(tank_capacity_l)
+    if not math.isfinite(tank) or tank <= 0.0:
+        raise ValueError(f"tank_capacity_l must be positive, got {tank_capacity_l!r}")
+    return max(0, math.ceil(litres_l / tank - 1e-9) - 1)
 
 
 def _battery_swaps_for(duration_s: float) -> int:
@@ -503,6 +736,13 @@ def _rows_area_ha(rows: Sequence[Sequence[tuple[Point, Point]]], swath_m: float,
     return max(0.0, length_m * pitch / SQUARE_METRES_PER_HECTARE)
 
 
+#: Real flight takes longer than distance / cruise speed: takeoff, landing,
+#: row-start settles, turns, speed changes and refill/battery service trips all
+#: add time.  Measured 41 % over on the 3 ha reference mission; the estimate
+#: allows 50 % so the battery-swap estimate stays on the safe side.
+DURATION_FACTOR = 1.5
+
+
 def _make_plan(
     field: FieldDef,
     mode: MissionMode,
@@ -511,9 +751,10 @@ def _make_plan(
     *,
     litres_l: float,
     plan_id: str,
+    tank_capacity_l: float = TANK_CAPACITY_L,
 ) -> MissionPlan:
     distance = _path_distance(waypoints)
-    duration = distance / params.speed_mps
+    duration = distance / params.speed_mps * DURATION_FACTOR
     return MissionPlan(
         id=plan_id,
         field_id=field.id,
@@ -526,7 +767,7 @@ def _make_plan(
         distance_m=distance,
         duration_s=duration,
         litres_l=litres_l,
-        refills=_refills_for(litres_l),
+        refills=_refills_for(litres_l, tank_capacity_l),
         battery_swaps=_battery_swaps_for(duration),
     )
 
@@ -561,19 +802,24 @@ def plan_full_coverage(
     drones: int = 1,
     skip_zones: list[str] | None = None,
     swath_m: float = 4.0,
-    overlap: float = 0.10,
+    overlap: float = DEFAULT_OVERLAP,
     spray_height_m: float = 2.5,
     transit_height_m: float = 10.0,
     speed_mps: float = 4.0,
+    tank_capacity_l: float = TANK_CAPACITY_L,
 ) -> MissionPlan:
     """Plan a full-coverage back-and-forth spray mission for *field*.
 
     ``drones`` is accepted for API symmetry; the returned plan is for one
     vehicle.  Use :func:`split_for_swarm` to divide it across several drones
-    (each sub-plan keeps its own rows and estimates).
+    (each sub-plan keeps its own rows and estimates).  ``tank_capacity_l``
+    sizes only the refill estimate; the row geometry does not depend on it.
     """
     if drones < 1:
         raise ValueError(f"drones must be at least 1, got {drones}")
+    tank = float(tank_capacity_l)
+    if not math.isfinite(tank) or tank <= 0.0:
+        raise ValueError(f"tank_capacity_l must be positive, got {tank_capacity_l!r}")
     params = _validate_params(
         field,
         rate_l_per_ha,
@@ -594,7 +840,15 @@ def plan_full_coverage(
     # Litres are based on the sprayable field area (boundary minus zones), not
     # on the overlapped swath footprint, as required by the plan contract.
     litres = area_ha(field) * params.rate_l_per_ha
-    return _make_plan(field, MissionMode.FULL_COVERAGE, params, waypoints, litres_l=litres, plan_id=plan_id)
+    return _make_plan(
+        field,
+        MissionMode.FULL_COVERAGE,
+        params,
+        waypoints,
+        litres_l=litres,
+        plan_id=plan_id,
+        tank_capacity_l=tank,
+    )
 
 
 def _route_cost(order: Sequence[Point], home: Point) -> float:
@@ -741,7 +995,7 @@ def plan_survey(
     speed_mps: float = 4.0,
     spray_height_m: float = 2.5,
     transit_height_m: float = 10.0,
-    overlap: float = 0.10,
+    overlap: float = DEFAULT_OVERLAP,
     skip_zones: list[str] | None = None,
 ) -> MissionPlan:
     """Plan a transit-only survey pattern (pump never runs)."""
@@ -755,7 +1009,7 @@ def plan_survey(
         speed_mps,
     )
     del skip_zones
-    rows = _choose_rows(field, params.swath_m, params.overlap)
+    rows = _choose_rows(field, params.swath_m, params.overlap, fills=False)
     ordered = _order_rows(rows)
     waypoints = _build_waypoints(field, ordered, params, spray=False)
     plan_id = _stable_plan_id(field.id, MissionMode.SURVEY, params, waypoints)
@@ -784,18 +1038,19 @@ def _split_full_coverage(
     params = _Params(
         rate_l_per_ha=plan.rate_l_per_ha,
         swath_m=plan.swath_m,
-        overlap=0.10,
+        overlap=DEFAULT_OVERLAP,
         spray_height_m=spray_h,
         transit_height_m=transit_h,
         speed_mps=plan.speed_mps,
     )
-    # The plan does not store the overlap; the default is 10 % (the vehicle
-    # default).  Splitting reuses the same row geometry so sub-plans are true
-    # partitions of the parent's rows.
-    rows = _choose_rows(field, plan.swath_m, 0.10)
+    # The plan does not store the overlap; the default is DEFAULT_OVERLAP.
+    # Splitting reuses the same row geometry so sub-plans are true partitions
+    # of the parent's rows.  No shadow fills: they would sit inside the
+    # separation lanes between parts.
+    rows = _choose_rows(field, plan.swath_m, DEFAULT_OVERLAP, fills=False)
     ordered = _order_rows(rows)
     count = len(ordered)
-    pitch = plan.swath_m * (1.0 - 0.10)
+    pitch = plan.swath_m * (1.0 - DEFAULT_OVERLAP)
     if pitch <= 0.0:
         raise ValueError("swath_m must be positive")
     # Rows skipped between groups so the nearest spray rows of two drones are
@@ -823,7 +1078,7 @@ def _split_full_coverage(
             continue
         waypoints = _build_waypoints(field, group, params, spray=spray)
         litres = (
-            _rows_area_ha(group, plan.swath_m, 0.10) * plan.rate_l_per_ha
+            _rows_area_ha(group, plan.swath_m, DEFAULT_OVERLAP) * plan.rate_l_per_ha
             if spray
             else 0.0
         )

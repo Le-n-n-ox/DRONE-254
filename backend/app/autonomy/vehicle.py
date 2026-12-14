@@ -476,6 +476,18 @@ class SimVehicle(Vehicle):
     async def refill(self) -> None:
         self.refill_tank()
 
+    def swap_battery(self) -> None:
+        """Swap in a fresh battery (simulator-only; the mission calls this landed).
+
+        The sim resets to 100 %.  Refused while airborne, like a real swap.
+        """
+        if self._z > 0.5:
+            raise VehicleReject("cannot swap the battery while airborne; land first")
+        self._battery_pct = 100.0
+
+    async def swap(self) -> None:
+        self.swap_battery()
+
     # ------------------------------------------------------------------
     # Faults
     # ------------------------------------------------------------------

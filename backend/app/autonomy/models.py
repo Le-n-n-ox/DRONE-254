@@ -192,6 +192,8 @@ class FlightLogTotals(BaseModel):
     distance_m: float = Field(ge=0)
     plants_treated: int = Field(default=0, ge=0)
     refills: int = Field(default=0, ge=0)
+    battery_swaps: int = Field(default=0, ge=0)
+    coverage_pct: float = Field(default=0.0, ge=0, le=100)
     min_battery_pct: float = Field(default=100.0, ge=0, le=100)
     final_state: str = MissionState.DONE.value
 

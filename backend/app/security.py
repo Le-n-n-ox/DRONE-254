@@ -16,9 +16,16 @@ ALLOWED_API_ORIGINS = {
     # original server, but needed for the Vite proxy/dev workflow).
     "http://127.0.0.1:5173",
     "http://localhost:5173",
-    "http://192.168.1.8:2540",
-    "http://192.168.1.8:5173",
 }
+
+
+def allowed_origins() -> set[str]:
+    """Origins allowed to call the API: the fixed loopback set plus the optional
+    ``DRONE254_EXTRA_ORIGINS`` setting (empty by default).  Re-read on every
+    call so tests and operators can change it without a restart."""
+    from . import config as _config
+
+    return set(ALLOWED_API_ORIGINS) | _config.extra_origins()
 
 # Substrings that must never appear in a publicly served path.
 _FORBIDDEN_PARTS = ("config", "audio-cache", "backend", ".venv")
@@ -74,7 +81,7 @@ def install_origin_guard(app: FastAPI) -> None:
         if (
             origin
             and request.url.path.startswith("/api/")
-            and origin not in ALLOWED_API_ORIGINS
+            and origin not in allowed_origins()
         ):
             return Response("forbidden", status_code=403)
         return await call_next(request)

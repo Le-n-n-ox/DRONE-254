@@ -28,12 +28,20 @@ Public API used by the runner/API::
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from .coverage import CoverageTracker, coverage_from_records
 from .flight_log import FlightLogReader, FlightLogTotals, FlightLogWriter
-from .geo import distance_point_to_polygon, point_in_polygon
+from .geo import (
+    distance_point_to_polygon,
+    point_in_polygon,
+    point_segment_distance,
+    polygon_bounds,
+)
 from .models import (
+    MissionMode,
     MissionPlan,
     MissionState,
     MissionStatus,
@@ -43,6 +51,45 @@ from .models import (
 from .vehicle import Vehicle, VehicleError
 
 CommandKind = Literal["goto", "pump", "hold", "land", "return_home", "arm", "takeoff", "refill"]
+
+#: Conservative battery cost of flight, in percent per metre.  The sim spends
+#: ~0.006 %/m in transit and ~0.011 %/m while spraying at 4 m/s; 0.02 covers
+#: climbs, detours and gusts with margin.  Used for go/no-go decisions only,
+#: never for the actual battery (the vehicle owns that).
+BATTERY_PCT_PER_M = 0.02
+#: Battery cost of climbing plus one landing, in percent.
+BATTERY_LAND_ALLOWANCE_PCT = 2.0
+#: Extra margin above the reserve before a proactive service stop.
+BATTERY_SERVICE_MARGIN_PCT = 2.0
+#: Battery cost per metre of remaining spray/transit path when deciding
+#: whether the current battery can finish the rest of the mission.
+BATTERY_PCT_PER_M_SPRAY = 0.025
+BATTERY_PCT_PER_M_TRANSIT = 0.012
+#: The pump never runs below this ground speed (no hover-spraying, no
+#: marking coverage without depositing chemical).
+MIN_SPRAY_SPEED_MPS = 0.25
+#: Heading change between ticks that counts as turning (pump off while turning).
+TURN_HEADING_DEG = 25.0
+def _distance_to_edge(pos: tuple[float, float], polygon: Sequence[tuple[float, float]]) -> float:
+    """Shortest distance from *pos* to a polygon's edge (either side)."""
+    best = math.inf
+    count = len(polygon)
+    for index in range(count):
+        dist = point_segment_distance(pos, polygon[index], polygon[(index + 1) % count])
+        if dist < best:
+            best = dist
+    return best
+
+
+#: Tank level at or below which the pump is dry and must stay off.
+PUMP_DRY_TANK_L = 0.005
+#: The pump runs only this far inside the field boundary.  A hover at a row
+#: start can sit centimetres inside the edge with residual outward velocity;
+#: the margin absorbs it (the swath still covers the edge cells, so coverage
+#: does not suffer).  No margin is kept from no-spray zones: rows may legally
+#: pass closer than any margin, and the predicted-position check already keeps
+#: the pump out of zones.
+PUMP_MARGIN_M = 0.15
 
 
 @dataclass(frozen=True)
@@ -184,7 +231,14 @@ ALLOWED_TRANSITIONS: dict[MissionState, frozenset[MissionState]] = {
         }
     ),
     MissionState.LANDING: frozenset({MissionState.DONE, MissionState.FAILED}),
-    MissionState.ABORT_RTL: frozenset({MissionState.RETURN_HOME, MissionState.LANDING, MissionState.FAILED}),
+    MissionState.ABORT_RTL: frozenset(
+        {
+            MissionState.RETURN_HOME,
+            MissionState.LANDING,
+            MissionState.EMERGENCY_LAND,
+            MissionState.FAILED,
+        }
+    ),
     MissionState.EMERGENCY_LAND: frozenset({MissionState.LANDING, MissionState.FAILED}),
     MissionState.DONE: frozenset(),
     MissionState.FAILED: frozenset(),
@@ -297,13 +351,23 @@ class Mission:
         self._last_tel: Telemetry | None = None
         self._last_pos: tuple[float, float] | None = None
         self._prev_tank_l: float | None = None
+        self._prev_heading: float | None = None
+        self._prev_speed = 0.0
         self._distance_m = 0.0
         self._litres_used = 0.0
         self._min_battery_pct = 100.0
         self._plants_treated = 0
         self._refills_done = 0
+        self._battery_swaps = 0
+        self._battery_since = 0.0
+        self._coverage = CoverageTracker(plan.field, swath_m=plan.swath_m)
+        self._boundary_box = polygon_bounds(plan.field.boundary)
+        self._zone_boxes = [polygon_bounds(zone.polygon) for zone in plan.field.no_spray_zones]
         self._resume_point: ResumePoint | None = None
         self._resume_position: tuple[float, float, float] | None = None
+        self._resume_spray = False
+        self._service_reason = ""
+        self._last_pump_commanded = False
         self._paused_from: MissionState | None = None
         self._pause_kind: str | None = None  # operator|gps|wind|restart
         self._pause_since = 0.0
@@ -653,6 +717,9 @@ class Mission:
         if self._last_pos is not None:
             self._distance_m += math.hypot(tel.x - self._last_pos[0], tel.y - self._last_pos[1])
         self._last_pos = (tel.x, tel.y)
+        self._prev_heading = float(tel.heading_deg)
+        self._prev_speed = float(tel.speed_mps)
+        self._coverage.record(tel.x, tel.y, bool(post.pump_on))
 
         resume = self._resume_point
         resume_leg = resume.leg_id if resume else self._leg_id
@@ -668,6 +735,8 @@ class Mission:
             "distance_m": self._distance_m,
             "litres_total_l": self._litres_used,
             "refills": self._refills_done,
+            "battery_swaps": self._battery_swaps,
+            "battery_since": self._battery_since,
             "resume_leg": resume_leg,
             "resume_index": resume_index,
             "resume_x": rx,
@@ -716,6 +785,7 @@ class Mission:
         if cmd.kind == "goto":
             call("goto_cmd", cmd.x, cmd.y, cmd.z, cmd.speed or None)
         elif cmd.kind == "pump":
+            self._last_pump_commanded = bool(cmd.on)
             call("pump_cmd", cmd.on, cmd.flow)
         elif cmd.kind == "hold":
             call("hold_cmd")
@@ -741,6 +811,7 @@ class Mission:
         if cmd.kind == "goto":
             await vehicle.goto(cmd.x, cmd.y, cmd.z, cmd.speed or None)
         elif cmd.kind == "pump":
+            self._last_pump_commanded = bool(cmd.on)
             await vehicle.set_pump(cmd.on, cmd.flow)
         elif cmd.kind == "hold":
             await vehicle.hold()
@@ -808,6 +879,26 @@ class Mission:
     ) -> None:
         self._command_pump(cmds, False, 0.0)
         self._command_hold(cmds)
+        # A paused drone still burns battery.  Never sit paused into the floor.
+        if tel.battery_pct <= self.hard_floor_pct:
+            if self._end_reason is None:
+                self._end_reason = "aborted_by_safety"
+            self._land_requires_home = False
+            self._paused_from = None
+            self._pause_kind = None
+            self._set_state(MissionState.EMERGENCY_LAND, "battery at hard floor", cmds)
+            self._command_pump(cmds, False, 0.0)
+            self._command_land(cmds)
+            self._record_safety("battery at hard floor")
+            return
+        if tel.battery_pct < self.reserve_pct and tel.z > 0.5:
+            if self._end_reason is None:
+                self._end_reason = "returned_early"
+            self._paused_from = None
+            self._pause_kind = None
+            self._set_state(MissionState.RETURN_HOME, "battery below reserve", cmds)
+            self._command_pump(cmds, False, 0.0)
+            self._record_safety("battery below reserve")
         if self._pause_kind == "gps":
             if tel.gps_fix and tel.gps_satellites >= self.min_satellites:
                 self._resume_paused("GPS restored", cmds)
@@ -867,8 +958,20 @@ class Mission:
 
     def _tick_takeoff(self, tel: Telemetry, cmds: list[_Command]) -> None:
         if tel.z >= self.takeoff_altitude_m - 0.6:
-            first = self.plan.waypoints[0]
-            self._wp_index = 0
+            # Already airborne: skip the launch-pad ground waypoint(s) instead
+            # of landing again on the way out.
+            index = 0
+            while (
+                index < len(self.plan.waypoints)
+                and self.plan.waypoints[index].z <= 0.2
+                and not self.plan.waypoints[index].spray
+            ):
+                index += 1
+            if index >= len(self.plan.waypoints):
+                self._set_state(MissionState.RETURN_HOME, "plan complete", cmds)
+                return
+            first = self.plan.waypoints[index]
+            self._wp_index = index
             self._leg_id = int(first.leg_id)
             self._launched = True
             new_state = MissionState.SPRAYING if first.spray else MissionState.TRANSIT
@@ -881,31 +984,104 @@ class Mission:
             self._command_takeoff(cmds, self.takeoff_altitude_m)
 
     def _tick_transit(self, tel: Telemetry, cmds: list[_Command]) -> None:
-        # Refill/return overrides.
-        tank = self._tank_l(tel)
-        capacity = self._tank_capacity_l(tel)
-        reserve = self._effective_reserve_l(tel)
-        tank_low = tank is not None and tank <= reserve
-        tank_not_full = capacity is None or tank is None or tank < capacity - 0.05
-        if tank_low and tank_not_full and self._remaining_spray() and not self._refill_active:
-            self._begin_refill(tel, cmds)
-            return
+        # Refill/service overrides: land only when the tank cannot finish the
+        # next spray stretch, or the battery cannot continue safely.
+        if not self._refill_active:
+            if self._remaining_spray():
+                tank_reason = self._tank_service_reason(tel)
+                if tank_reason is not None:
+                    self._begin_refill(tel, cmds, reason=tank_reason)
+                    return
+            service_reason = self._battery_service_reason(tel)
+            if service_reason is not None:
+                if (
+                    self._can_swap_battery()
+                    and self._remaining_spray()
+                    and self.plan.field.refill is not None
+                ):
+                    self._begin_refill(tel, cmds, reason=service_reason)
+                else:
+                    # No swap possible (real hardware), nothing left to spray,
+                    # or no service point: come home instead of landing for a
+                    # service that cannot continue the mission.  Coming home
+                    # with nothing left to spray is a normal finish, not an
+                    # early return.
+                    if self._remaining_spray() and self._end_reason is None:
+                        self._end_reason = "returned_early"
+                    self._set_state(MissionState.RETURN_HOME, service_reason, cmds)
+                    self._command_pump(cmds, False, 0.0)
+                    self._record_safety(service_reason)
+                return
         wp = self._current_waypoint()
         if wp is None:
             self._set_state(MissionState.RETURN_HOME, "plan complete", cmds)
             return
         if self._resume_position is not None:
             rx, ry, rz = self._resume_position
-            if not self._at_position(tel, rx, ry, rz, tol=0.75):
+            if not self._at_position(tel, rx, ry, rz, tol=0.5) or tel.speed_mps > 0.5:
                 self._command_goto(cmds, rx, ry, rz, self.plan.speed_mps)
                 self._command_pump(cmds, False, 0.0)
                 return
             self._resume_position = None
         if not self._at_waypoint(tel, wp):
-            self._command_goto(cmds, wp.x, wp.y, wp.z, self.plan.speed_mps)
+            aim = self._line_follow_aim(wp, tel)
+            self._command_goto(cmds, aim[0], aim[1], aim[2], self.plan.speed_mps)
             self._set_pump_for_target(wp, tel, cmds)
             return
+        if self._requires_settle(wp) and tel.speed_mps > 0.5:
+            # Row starts: brake to a hover before spraying the row.  Arriving
+            # with lateral velocity pushes the whole row off its line and
+            # leaves the inter-row seam under-sprayed; slow residual velocity
+            # plus the pump margin also keeps the pump inside the field.
+            self._command_goto(cmds, wp.x, wp.y, wp.z, self.plan.speed_mps)
+            self._command_pump(cmds, False, 0.0)
+            return
         self._advance_waypoint(tel, wp, cmds)
+
+    def _requires_settle(self, wp: Waypoint) -> bool:
+        """True when *wp* starts a spray run (the drone must settle first)."""
+        if not wp.spray:
+            return False
+        if self._wp_index <= 0:
+            return True
+        return not self.plan.waypoints[self._wp_index - 1].spray
+
+    def _line_follow_aim(self, wp: Waypoint, tel: Telemetry) -> tuple[float, float, float]:
+        """Aim point for the current leg: line-following on spray runs.
+
+        On a spray run the drone aims at a point a short lookahead ahead on
+        the row line (not at the far row end), so lateral errors correct within
+        metres instead of persisting down the whole row.  Everywhere else the
+        aim is the waypoint itself.  Waypoint arrival is still measured against
+        the waypoint, never the aim point.
+        """
+        if wp.spray and self._wp_index > 0:
+            prev = self.plan.waypoints[self._wp_index - 1]
+            if prev.spray:
+                dx = wp.x - prev.x
+                dy = wp.y - prev.y
+                length_sq = dx * dx + dy * dy
+                if length_sq > 1e-12:
+                    length = math.sqrt(length_sq)
+                    t = ((tel.x - prev.x) * dx + (tel.y - prev.y) * dy) / length_sq
+                    t = max(0.0, min(1.0, t))
+                    # Adaptive lookahead: aim close when off the line (correct
+                    # fast), far when on it (fly at full speed).  The gain is
+                    # high so a row-start hover offset corrects within metres
+                    # instead of widening the whole overlap strip.
+                    closest_x = prev.x + dx * t
+                    closest_y = prev.y + dy * t
+                    lateral_err = math.hypot(tel.x - closest_x, tel.y - closest_y)
+                    lookahead = max(2.0, min(8.0, 8.0 - lateral_err * 30.0))
+                    ahead = min(lookahead, max(0.0, (1.0 - t) * length))
+                    t_aim = t + ahead / length if length > 0 else 1.0
+                    t_aim = max(0.0, min(1.0, t_aim))
+                    return (
+                        prev.x + dx * t_aim,
+                        prev.y + dy * t_aim,
+                        wp.z,
+                    )
+        return (wp.x, wp.y, wp.z)
 
     def _tick_refill_return(self, tel: Telemetry, cmds: list[_Command]) -> None:
         refill = self.plan.field.refill
@@ -931,21 +1107,45 @@ class Mission:
 
     def _tick_landed_for_refill(self, tel: Telemetry, cmds: list[_Command]) -> None:
         if not self._refilled:
-            self._refill_once(tel, cmds)
+            self._service_once(tel, cmds)
             return
         if self._resume_point is not None:
             self._resume_position = (self._resume_point.x, self._resume_point.y, self._resume_point.z)
         if self.state != MissionState.RESUME_TRANSIT:
             self._set_state(MissionState.RESUME_TRANSIT, "refill complete, resuming", cmds)
 
-    def _refill_once(self, tel: Telemetry, cmds: list[_Command]) -> None:
+    def _service_once(self, tel: Telemetry, cmds: list[_Command]) -> None:
+        """One combined service stop: refill the tank, swap the battery if the
+        current one cannot finish the rest of the mission plus the reserve, then
+        resume at the saved point.  Refill and swap stops are always combined so
+        the drone never makes an extra trip."""
         self._refilled = True
         self._refill_active = False
         self._refills_done += 1
-        if self._resume_point is not None:
-            self._resume_position = (self._resume_point.x, self._resume_point.y, self._resume_point.z)
+        resume = self._resume_point
+        if resume is not None:
+            self._resume_position = (resume.x, resume.y, resume.z)
+            # The point is consumed now: a later stop must save its own point,
+            # never reuse this one (a stale point re-sprays finished rows).
+            self._resume_point = None
         self._command_refill(cmds)
-        self._set_state(MissionState.RESUME_TRANSIT, "refill complete", cmds)
+        swapped = False
+        if self._remaining_spray():
+            # A battery- or timer-triggered stop always swaps: returning to the
+            # same battery would re-trigger immediately.  A tank-triggered stop
+            # swaps only when the battery cannot finish the rest plus reserve.
+            must_swap = not self._service_reason.startswith("tank") or (
+                self.clock.time - self._battery_since > self.max_mission_time_s
+            )
+            need_pct = self._battery_need_remaining_pct(tel)
+            if must_swap or tel.battery_pct < need_pct + self.reserve_pct:
+                swap = getattr(self.vehicle, "swap_battery", None)
+                if callable(swap):
+                    swap()
+                    swapped = True
+                    self._battery_swaps += 1
+                    self._battery_since = self.clock.time
+        self._set_state(MissionState.RESUME_TRANSIT, "service complete", cmds)
         self.log.event(
             self.clock.time,
             "refill_complete",
@@ -958,11 +1158,26 @@ class Mission:
             extra={
                 "refill_index": self._refills_done,
                 "tank_l": self._tank_l(tel),
-                "resume_leg": self._resume_point.leg_id if self._resume_point else self._leg_id,
-                "resume_index": self._resume_point.wp_index if self._resume_point else self._wp_index,
+                "battery_swapped": swapped,
+                "battery_swaps": self._battery_swaps,
+                "resume_leg": resume.leg_id if resume else self._leg_id,
+                "resume_index": resume.wp_index if resume else self._wp_index,
             },
         )
-        self._emit("refill_complete", refill_index=self._refills_done)
+        self._emit("refill_complete", refill_index=self._refills_done, battery_swapped=swapped)
+        if swapped:
+            self.log.event(
+                self.clock.time,
+                "battery_swap",
+                state=self.state.value,
+                x=tel.x,
+                y=tel.y,
+                z=tel.z,
+                pump=False,
+                litres_total_l=self._litres_used,
+                extra={"swap_index": self._battery_swaps},
+            )
+            self._emit("battery_swap", swap_index=self._battery_swaps)
 
     def _tick_return_home(self, tel: Telemetry, cmds: list[_Command]) -> None:
         home = self.plan.field.home
@@ -1034,6 +1249,7 @@ class Mission:
             )
         self._wp_index += 1
         self._leg_id = int(wp.leg_id)
+        self._resume_spray = False
         if self._wp_index >= len(self.plan.waypoints):
             self._set_state(MissionState.RETURN_HOME, "plan complete", cmds)
             return
@@ -1074,31 +1290,101 @@ class Mission:
         cmds.append(_Command("refill"))
 
     def _set_pump_for_target(self, wp: Waypoint, tel: Telemetry, cmds: list[_Command]) -> None:
-        if wp.spray and self._can_spray(tel):
+        if self._pump_should_be_on(wp, tel):
             flow = self._flow_for_speed(tel.speed_mps)
             self._command_pump(cmds, True, flow)
         else:
             self._command_pump(cmds, False, 0.0)
 
-    def _can_spray(self, tel: Telemetry) -> bool:
+    def _pump_should_be_on(self, wp: Waypoint | None, tel: Telemetry) -> bool:
+        """True when the pump must run while flying to *wp* from *tel*.
+
+        Full coverage sprays only inside a spray run: the target waypoint
+        sprays and the run is continuous (the previous waypoint also sprays,
+        or the drone just resumed mid-run).  This keeps the pump off on the
+        descent from transit height to the first spray point of a row.  Spot
+        spray has isolated targets, so it sprays only near the target point.
+        """
+        if wp is None or not wp.spray:
+            return False
+        if self.plan.mode == MissionMode.SPOT_SPRAY:
+            near = math.hypot(wp.x - tel.x, wp.y - tel.y) <= max(self.plan.swath_m, 3.0)
+            return near and self._spray_position_ok(tel)
+        if not self._spray_run_continuity():
+            return False
+        return self._spray_position_ok(tel)
+
+    def _spray_run_continuity(self) -> bool:
+        """True when the drone is inside a spray run (not arriving at one)."""
+        if self._wp_index <= 0:
+            return False
+        if self.plan.waypoints[self._wp_index - 1].spray:
+            return True
+        return self._resume_spray and self._resume_position is None
+
+    def _position_with_margin(self, pos: tuple[float, float]) -> bool:
+        """True when *pos* is inside the field by at least ``PUMP_MARGIN_M``
+        and outside every no-spray zone."""
         field = self.plan.field
-        if not point_in_polygon((tel.x, tel.y), field.boundary):
+        bx0, by0, bx1, by1 = self._boundary_box
+        if pos[0] < bx0 or pos[0] > bx1 or pos[1] < by0 or pos[1] > by1:
             return False
-        if any(point_in_polygon((tel.x, tel.y), zone.polygon) for zone in field.no_spray_zones):
+        if not point_in_polygon(pos, field.boundary):
             return False
+        if _distance_to_edge(pos, field.boundary) < PUMP_MARGIN_M:
+            return False
+        for zone, box in zip(field.no_spray_zones, self._zone_boxes):
+            zx0, zy0, zx1, zy1 = box
+            if pos[0] < zx0 or pos[0] > zx1 or pos[1] < zy0 or pos[1] > zy1:
+                continue
+            if point_in_polygon(pos, zone.polygon):
+                return False
+        return True
+
+    def _spray_position_ok(self, tel: Telemetry) -> bool:
+        """True when the drone's actual position allows spraying.
+
+        Checks the current position AND the predicted next position (current
+        velocity extrapolated one tick), so an overshoot past a row end turns
+        the pump off before the drone leaves the field or enters a zone.  Both
+        must also clear a small margin from the boundary and the zones, so a
+        hover with residual outward velocity cannot carry a live pump outside.
+        """
+        if not self._position_with_margin((tel.x, tel.y)):
+            return False
+        if self._last_pos is not None:
+            nxt = (2.0 * tel.x - self._last_pos[0], 2.0 * tel.y - self._last_pos[1])
+            if not self._position_with_margin(nxt):
+                return False
         if not (self.spray_height_min_m <= tel.z <= self.spray_height_max_m):
             return False
         tank = self._tank_l(tel)
-        if tank is not None and tank <= 0.0:
+        if tank is not None and tank <= PUMP_DRY_TANK_L:
             return False
         if tel.link_age_s > self.telemetry_timeout_s:
             return False
         if not tel.gps_fix:
             return False
-        return True
+        if tel.speed_mps < MIN_SPRAY_SPEED_MPS:
+            return False
+        return not self._is_turning(tel)
+
+    def _is_turning(self, tel: Telemetry) -> bool:
+        """True when the heading swung fast between the last two ticks."""
+        if self._prev_heading is None:
+            return False
+        if self._prev_speed < 1.0 or tel.speed_mps < 1.0:
+            return False
+        diff = abs(float(tel.heading_deg) - self._prev_heading) % 360.0
+        if diff > 180.0:
+            diff = 360.0 - diff
+        return diff > TURN_HEADING_DEG
 
     def _flow_for_speed(self, speed_mps: float) -> float:
-        speed = max(float(speed_mps), 0.5)
+        """Flow law: rate x swath x actual ground speed.  No minimum speed is
+        assumed: at low speed the flow is low, so slowing at row ends cannot
+        over-apply."""
+        speed = max(float(speed_mps), 0.0)
         return (
             self.plan.rate_l_per_ha
             * self.plan.swath_m
@@ -1106,14 +1392,6 @@ class Mission:
             * 60.0
             / 10_000.0
         )
-
-    def _effective_reserve_l(self, tel: Telemetry) -> float:
-        """Refill threshold, capped at half a tank so a full tank is never 'low'."""
-        capacity = self._tank_capacity_l(tel)
-        reserve = float(self.tank_reserve_l)
-        if capacity is not None:
-            reserve = min(reserve, capacity * 0.5)
-        return max(0.0, reserve)
 
     def _tank_capacity_l(self, tel: Telemetry) -> float | None:
         value = tel.extra.get("tank_capacity_l")
@@ -1133,6 +1411,118 @@ class Mission:
 
     def _remaining_spray(self) -> bool:
         return any(wp.spray for wp in self.plan.waypoints[self._wp_index :])
+
+    def _litres_for_next_stretch(self, tel: Telemetry) -> float:
+        """Litres needed to finish the current (or next) contiguous spray run.
+
+        The run is the maximal block of spray waypoints starting at the current
+        target, or the next such block when the drone is in transit between
+        rows.  Measured from the drone's actual position.
+        """
+        wps = self.plan.waypoints
+        count = len(wps)
+        index = self._wp_index
+        if index >= count:
+            return 0.0
+        metres = 0.0
+        if wps[index].spray:
+            metres += math.hypot(wps[index].x - tel.x, wps[index].y - tel.y)
+            start = index
+        else:
+            start = index
+            while start < count and not wps[start].spray:
+                start += 1
+            if start >= count:
+                return 0.0
+        end = start
+        while end + 1 < count and wps[end + 1].spray:
+            metres += math.hypot(wps[end + 1].x - wps[end].x, wps[end + 1].y - wps[end].y)
+            end += 1
+        return metres * self.plan.swath_m * self.plan.rate_l_per_ha / 10_000.0
+
+    def _tank_service_reason(self, tel: Telemetry) -> str | None:
+        """Why the tank needs a service stop now, or None when it can continue.
+
+        A stop happens only when the tank cannot finish the next spray stretch
+        (plus a small margin), or when it is nearly empty mid-stretch (a single
+        stretch longer than a full tank).  A just-filled tank never triggers.
+        """
+        tank = self._tank_l(tel)
+        if tank is None:
+            return None
+        capacity = self._tank_capacity_l(tel) or 10.0
+        net_floor = max(0.02 * capacity, 0.01)
+        if tank <= net_floor:
+            return "tank nearly empty"
+        if tank >= capacity - 0.05:
+            return None
+        margin = min(float(self.tank_reserve_l), 0.05 * capacity, 0.1)
+        if tank < self._litres_for_next_stretch(tel) + margin:
+            return "tank cannot finish the next spray stretch"
+        return None
+
+    def _remaining_path_m(self, tel: Telemetry) -> tuple[float, float]:
+        """``(spray_m, transit_m)`` still to fly, including the leg home."""
+        wps = self.plan.waypoints
+        count = len(wps)
+        index = min(self._wp_index, count)
+        spray_m = 0.0
+        transit_m = 0.0
+        px, py = tel.x, tel.y
+        for pos in range(index, count):
+            wp = wps[pos]
+            leg = math.hypot(wp.x - px, wp.y - py)
+            if wp.spray:
+                spray_m += leg
+            else:
+                transit_m += leg
+            px, py = wp.x, wp.y
+        if count:
+            home = self.plan.field.home
+            transit_m += math.hypot(home[0] - px, home[1] - py)
+        return spray_m, transit_m
+
+    def _battery_need_remaining_pct(self, tel: Telemetry) -> float:
+        """Conservative battery % needed to finish the mission and land."""
+        spray_m, transit_m = self._remaining_path_m(tel)
+        return (
+            spray_m * BATTERY_PCT_PER_M_SPRAY
+            + transit_m * BATTERY_PCT_PER_M_TRANSIT
+            + BATTERY_LAND_ALLOWANCE_PCT
+        )
+
+    def _battery_need_to_point_pct(self, tel: Telemetry, point: tuple[float, float]) -> float:
+        """Conservative battery % needed to fly to *point* and land."""
+        dist = math.hypot(point[0] - tel.x, point[1] - tel.y)
+        return dist * BATTERY_PCT_PER_M + BATTERY_LAND_ALLOWANCE_PCT
+
+    def _can_swap_battery(self) -> bool:
+        return callable(getattr(self.vehicle, "swap_battery", None))
+
+    def _battery_service_reason(self, tel: Telemetry) -> str | None:
+        """Why the battery needs a service stop now, or None when it can continue.
+
+        The trigger is the distance to the refill point plus a margin above the
+        reserve, never a fixed percentage.  The 25-minute limit is per battery:
+        it is measured from the last swap, not from mission start.
+        """
+        if self.clock.time - self._battery_since > self.max_mission_time_s:
+            return "battery time limit"
+        if not self._remaining_spray():
+            need_home = self._battery_need_to_point_pct(tel, self.plan.field.home)
+            if tel.battery_pct <= self.reserve_pct + need_home:
+                return "battery low"
+            return None
+        refill = self.plan.field.refill
+        if refill is None:
+            need_home = self._battery_need_to_point_pct(tel, self.plan.field.home)
+            if tel.battery_pct <= self.reserve_pct + need_home:
+                return "battery low and no refill point"
+            return None
+        need_service = self._battery_need_to_point_pct(tel, refill)
+        if tel.battery_pct <= self.reserve_pct + need_service + BATTERY_SERVICE_MARGIN_PCT:
+            return "battery low for the next stretch"
+        return None
 
     def _current_waypoint(self) -> Waypoint | None:
         if self._wp_index < len(self.plan.waypoints):
@@ -1155,23 +1545,32 @@ class Mission:
     ) -> bool:
         return math.hypot(tel.x - x, tel.y - y) <= tol and abs(tel.z - z) <= max(tol, 0.5)
 
-    def _begin_refill(self, tel: Telemetry, cmds: list[_Command]) -> None:
+    def _begin_refill(self, tel: Telemetry, cmds: list[_Command], reason: str = "tank low") -> None:
         refill = self.plan.field.refill
         if refill is None:
+            if self._remaining_spray() and self._end_reason is None:
+                self._end_reason = "returned_early"
             self._set_state(MissionState.RETURN_HOME, "no refill point; returning home", cmds)
+            self._command_pump(cmds, False, 0.0)
+            self._record_safety(reason)
             return
-        if self._resume_point is None:
-            self._resume_point = ResumePoint(
-                leg_id=self._leg_id,
-                wp_index=self._wp_index,
-                x=tel.x,
-                y=tel.y,
-                z=tel.z,
-            )
+        current = self._current_waypoint()
+        self._resume_point = ResumePoint(
+            leg_id=self._leg_id,
+            wp_index=self._wp_index,
+            x=tel.x,
+            y=tel.y,
+            z=tel.z,
+        )
+        self._resume_spray = bool(current is not None and current.spray)
+        self._service_reason = reason
         self._refill_active = True
         self._refilled = False
-        self._set_state(MissionState.REFILL_RETURN, "tank low; returning to refill", cmds)
+        self._set_state(MissionState.REFILL_RETURN, f"{reason}; returning to service point", cmds)
         self._command_pump(cmds, False, 0.0)
+        # A planned service stop is routine operations, not a safety event (it
+        # is in the log as resume_point_saved).  Real safety responses (faults,
+        # geofence, link, GPS, wind, hard floor) still record events.
         self.log.event(
             self.clock.time,
             "resume_point_saved",
@@ -1181,7 +1580,7 @@ class Mission:
             z=tel.z,
             pump=False,
             litres_total_l=self._litres_used,
-            detail="tank low",
+            detail=reason,
             extra={
                 "resume_leg": self._resume_point.leg_id,
                 "resume_index": self._resume_point.wp_index,
@@ -1218,6 +1617,22 @@ class Mission:
         if tel.battery_pct <= self.hard_floor_pct:
             return "EMERGENCY_LAND", "battery at hard floor", None
 
+        # 2. Battery below the reserve (a sudden fault: the proactive service
+        # stop above the reserve lives in _tick_transit): abandon the work and
+        # come home at once.  A stop already heading for the service point is
+        # left alone (it lands sooner there than home).
+        if (
+            tel.battery_pct < self.reserve_pct
+            and self.state
+            in {
+                MissionState.TAKEOFF,
+                MissionState.TRANSIT,
+                MissionState.SPRAYING,
+                MissionState.RESUME_TRANSIT,
+            }
+        ):
+            return "RETURN_HOME", "battery below reserve", None
+
         # 3. GPS loss: pump off, hold, then land.
         if not tel.gps_fix or tel.gps_satellites < self.min_satellites:
             if self._pause_kind != "gps":
@@ -1247,24 +1662,24 @@ class Mission:
                 return "RETURN_HOME", "wind over limit", None
             return "PAUSED", "wind over limit (holding)", "wind"
 
-        # 8. Mission time limit.
-        if self.clock.time > self.max_mission_time_s:
-            return "RETURN_HOME", "mission time limit", None
-
+        # 8. The 25-minute limit is per battery, measured from the last swap,
+        # and routes to a service stop while work remains.  It lives in
+        # _battery_service_reason (called from _tick_transit), not here, so a
+        # long multi-battery mission is never cut short.  Nothing to do here.
         return None, "", None
 
     def _pump_unauthorized(self, tel: Telemetry, dt: float) -> bool:
         wp = self._current_waypoint()
         should_be_on = bool(
-            wp is not None
-            and wp.spray
-            and self._can_spray(tel)
+            self._pump_should_be_on(wp, tel)
             and self.state in {MissionState.TRANSIT, MissionState.SPRAYING, MissionState.RESUME_TRANSIT}
         )
         if should_be_on:
             self._pump_off_command_time = 0.0
             return False
-        if tel.pump_on and not bool(tel.extra.get("pump_commanded", False)):
+        # Compare against our own last command, not a telemetry echo: not every
+        # vehicle reports what it was commanded.
+        if tel.pump_on and not self._last_pump_commanded:
             self._pump_off_command_time += dt
         else:
             self._pump_off_command_time = 0.0
@@ -1430,14 +1845,29 @@ class Mission:
     def events(self) -> list[dict[str, Any]]:
         return list(self._events)
 
+    @property
+    def battery_swaps(self) -> int:
+        return self._battery_swaps
+
+    @property
+    def coverage(self) -> CoverageTracker:
+        """Live shared coverage grid (same object the progress uses)."""
+        return self._coverage
+
     def progress_pct(self) -> float:
-        planned = float(self.plan.litres_l)
-        if planned > 0:
-            pct = 100.0 * self._litres_used / planned
+        if self.plan.mode == MissionMode.FULL_COVERAGE:
+            # Share of the sprayable area actually covered.  Litres-based
+            # progress lies when the drone over-sprays, so litres are never
+            # used here.  DONE reports the honest coverage, never forced 100.
+            pct = self._coverage.coverage_pct
             if self.state == MissionState.DONE:
-                if self._end_reason is None and self._litres_used >= 0.8 * planned:
-                    return 100.0
                 return round(max(0.0, min(pct, 100.0)), 2)
+            return round(min(99.9, max(0.0, pct)), 2)
+        spray_total = sum(1 for wp in self.plan.waypoints if wp.spray)
+        if spray_total:
+            pct = 100.0 * min(1.0, self._plants_treated / spray_total)
+            if self.state == MissionState.DONE:
+                return round(pct, 2)
             return round(min(99.9, max(0.0, pct)), 2)
         if self.state == MissionState.DONE:
             return 100.0
@@ -1464,7 +1894,12 @@ class Mission:
     def totals(self) -> FlightLogTotals:
         totals = self.log.totals() if hasattr(self.log, "totals") else None
         if totals is not None:
-            return totals
+            return totals.model_copy(
+                update={
+                    "battery_swaps": self._battery_swaps,
+                    "coverage_pct": round(self._coverage.coverage_pct, 2),
+                }
+            )
         field = self.plan.field
         area = abs(
             sum(
@@ -1490,6 +1925,8 @@ class Mission:
             distance_m=round(self._distance_m, 6),
             plants_treated=self._plants_treated,
             refills=self._refills_done,
+            battery_swaps=self._battery_swaps,
+            coverage_pct=round(self._coverage.coverage_pct, 2),
             min_battery_pct=round(self._min_battery_pct, 6),
             final_state=self.state.value,
         )
@@ -1505,6 +1942,11 @@ class Mission:
             planned = float(self.plan.litres_l)
             if planned > 0 and self._litres_used < 0.8 * planned:
                 return "incomplete"
+            if (
+                self.plan.mode == MissionMode.FULL_COVERAGE
+                and self._coverage.coverage_fraction < 0.8
+            ):
+                return "incomplete"
             return "completed"
         return "running"
 
@@ -1515,14 +1957,19 @@ class Mission:
         if self.state == MissionState.FAILED and not self._message:
             self._message = "mission failed"
         elif self.state == MissionState.DONE:
+            cov = self._coverage.coverage_pct
             if outcome == "completed":
-                self._message = "mission complete"
+                self._message = f"mission complete: coverage {cov:.1f}%"
             elif outcome == "incomplete":
                 remaining = max(0.0, planned - self._litres_used)
-                self._message = f"incomplete: {remaining:.2f} L of {planned:.2f} L was not sprayed"
+                self._message = (
+                    f"incomplete: {remaining:.2f} L of {planned:.2f} L was not sprayed; "
+                    f"coverage {cov:.1f}%"
+                )
             else:
                 self._message = (
-                    f"{outcome.replace('_', ' ')}: {self._litres_used:.2f}/{planned:.2f} L sprayed"
+                    f"{outcome.replace('_', ' ')}: {self._litres_used:.2f}/{planned:.2f} L sprayed; "
+                    f"coverage {cov:.1f}%"
                 )
         elif self.state == MissionState.PAUSED:
             self._message = "paused"
@@ -1584,6 +2031,9 @@ class Mission:
         mission._distance_m = float(record.get("distance_m") or 0.0)
         mission._litres_used = float(record.get("litres_total_l") or 0.0)
         mission._refills_done = int(record.get("refills") or 0)
+        mission._battery_swaps = int(record.get("battery_swaps") or 0)
+        mission._battery_since = float(record.get("battery_since") or start_t)
+        mission._coverage = coverage_from_records(reader.records, plan.field, plan.swath_m)
         mission._min_battery_pct = float(record.get("battery_pct") or 100.0)
         mission._last_pos = (float(record.get("x", 0.0)), float(record.get("y", 0.0)))
         mission._prev_tank_l = float(record["tank_l"]) if record.get("tank_l") is not None else None

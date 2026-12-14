@@ -7,6 +7,11 @@ requires-python = ">=3.12"
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+# Round-2 item 9: the suite (full missions included) must finish in ~20 s,
+# so it runs on 4 workers (individual-test distribution: the mission-heavy
+# files would each pin one worker under file distribution).  Session fixtures
+# rebuild per worker that needs them.  Use `-p no:xdist` to force serial.
+addopts = ["-n", "4"]
 
 [tool.ruff]
 line-length = 100

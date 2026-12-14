@@ -20,7 +20,11 @@ max_takeoff_weight_kg = 30.0
 # PLACEHOLDER - set from the real drone's specification
 swath_width_m = 4.0
 # PLACEHOLDER - set from the real drone's specification
-overlap_fraction = 0.10
+# Round-2 review decision: 2 %, not 10 %. Adjacent swaths double-dose the
+# overlap strip, so 10 % pushed the applied rate (+11 %) and the
+# double-sprayed area (~10 %) outside the brief's limits. Must match
+# planner.DEFAULT_OVERLAP until the real drone's spec says otherwise.
+overlap_fraction = 0.02
 # PLACEHOLDER - set from the real drone's specification
 spray_height_m = 2.5
 spray_height_min_m = 1.5

@@ -29,13 +29,21 @@ TICK_S = 0.1
 _CONFIG_PATH = Path(__file__).resolve().parents[2] / "drone_config.toml"
 
 
-def _config_tank_capacity_l() -> float:
+def config_tank_capacity_l() -> float:
     """Tank size from drone_config.toml (never scaled up to the plan volume)."""
     try:
         with _CONFIG_PATH.open("rb") as fh:
-            return float(tomllib.load(fh).get("tank_capacity_l", 10.0))
+            data = tomllib.load(fh)
+        spray = data.get("spray", {})
+        if isinstance(spray, dict) and "tank_capacity_l" in spray:
+            return float(spray["tank_capacity_l"])
+        return float(data.get("tank_capacity_l", 10.0))
     except Exception:  # noqa: BLE001 - fall back to the shipped 10 L
         return 10.0
+
+
+def _config_tank_capacity_l() -> float:
+    return config_tank_capacity_l()
 FINAL_STATES = frozenset(
     {
         MissionState.DONE,
@@ -58,6 +66,9 @@ def _emit(on_event: OnEvent | None, kind: str, payload: dict[str, Any]) -> None:
         pass
 
 
+TickHook = Callable[[Mission], None]
+
+
 def run_mission(
     plan: MissionPlan,
     vehicle: Vehicle,
@@ -67,11 +78,14 @@ def run_mission(
     tick_s: float = TICK_S,
     stop_event: threading.Event | None = None,
     log: str | None = None,
+    tick_hook: TickHook | None = None,
 ) -> MissionStatus:
     """Run ``plan`` to completion (or until stopped) and return the final status.
 
     Blocks until the mission is terminal or ``stop_event`` is set.  Cleans up
-    the flight log and disconnects the vehicle on the way out.
+    the flight log and disconnects the vehicle on the way out.  ``tick_hook``
+    (when given) runs after every tick with the live mission, so tests can
+    abort or fault mid-flight on the virtual clock.
     """
     mission = Mission(plan, vehicle, clock=clock, log=log, on_event=None)
     mission.start()
@@ -81,6 +95,8 @@ def run_mission(
             mission.return_home()
             break
         mission.tick(tick_s)
+        if tick_hook is not None:
+            tick_hook(mission)
         _emit(
             on_event,
             "tick",

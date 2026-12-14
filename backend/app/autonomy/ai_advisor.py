@@ -189,6 +189,15 @@ def template_summary(totals: FlightLogTotals, *, note: str = "") -> MissionSumma
         f"made {totals.refills} refill(s), flew {totals.distance_m:.0f} m, and the lowest "
         f"battery reading was {totals.min_battery_pct:.0f}%."
     )
+    if totals.coverage_pct > 0:
+        left_pct = max(0.0, 100.0 - totals.coverage_pct)
+        left_ha = totals.area_ha * left_pct / 100.0
+        en += (
+            f" Spray coverage was {totals.coverage_pct:.1f}%; "
+            f"{left_ha:.2f} hectares ({left_pct:.1f}%) was left unsprayed."
+        )
+    if totals.battery_swaps > 0:
+        en += f" The battery was swapped {totals.battery_swaps} time(s)."
     sw = (
         f"Drone ilikufunga {totals.area_ha:.2f} hektaare katika dakika {totals.duration_min:.1f} "
         f"iliitumia {totals.litres_l:.1f} litra. Ilipanga {totals.plants_treated} mazao, "

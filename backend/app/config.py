@@ -104,3 +104,15 @@ def nvidia_key_configured() -> bool:
 def preload_enabled() -> bool:
     """Startup preload is on by default; tests/CI can disable it with DRONE254_PRELOAD=0."""
     return os.environ.get("DRONE254_PRELOAD", "1") != "0"
+
+
+def extra_origins() -> set[str]:
+    """Extra browser origins allowed to call the API.
+
+    Read from ``DRONE254_EXTRA_ORIGINS`` (comma-separated, e.g. a phone on the
+    home network for testing).  Empty by default.  Re-read on every call, like
+    the NVIDIA settings, so no restart is needed.  The server itself still
+    binds to 127.0.0.1 only.
+    """
+    raw = os.environ.get("DRONE254_EXTRA_ORIGINS", "") or load_env().get("DRONE254_EXTRA_ORIGINS", "")
+    return {part.strip() for part in raw.split(",") if part.strip()}

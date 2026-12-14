@@ -37,7 +37,8 @@ import math
 from pathlib import Path
 from typing import Any, Iterable, Literal, Sequence
 
-from .geo import point_in_polygon, polygon_area
+from .coverage import DEFAULT_SWATH_M, coverage_from_records
+from .geo import point_in_polygon, polygon_area, polygon_bounds
 from .models import FieldDef, FlightLogTotals, MissionState
 
 MISSIONS_DIR = Path(__file__).resolve().parents[2] / "missions"
@@ -100,17 +101,50 @@ def field_area_ha(field: FieldDef | None) -> float:
     return max(0.0, area) / 10_000.0
 
 
+def _boxes_for(
+    field: FieldDef | None,
+) -> tuple[tuple[float, float, float, float], list[tuple[float, float, float, float]]] | None:
+    """Precomputed boundary/zone bounding boxes for :func:`_classify`."""
+    if field is None:
+        return None
+    return (
+        polygon_bounds(field.boundary),
+        [polygon_bounds(zone.polygon) for zone in field.no_spray_zones],
+    )
+
+
 def _classify(
-    x: float, y: float, field: FieldDef | None
+    x: float,
+    y: float,
+    field: FieldDef | None,
+    boxes: tuple[tuple[float, float, float, float], list[tuple[float, float, float, float]]]
+    | None = None,
 ) -> tuple[bool, bool]:
-    """Return ``(outside_field, in_no_spray_zone)`` for a local position."""
+    """Return ``(outside_field, in_no_spray_zone)`` for a local position.
+
+    ``boxes`` is the precomputed :func:`_boxes_for` result for ``field``; the
+    log writer passes its cached copy so the per-tick classification skips the
+    polygon tests when the bounding boxes already decide.
+    """
     if field is None:
         return False, False
+    if boxes is not None:
+        (bx0, by0, bx1, by1), zone_boxes = boxes
+        if x < bx0 or x > bx1 or y < by0 or y > by1:
+            return True, False
+    else:
+        zone_boxes = None
     outside = not point_in_polygon((x, y), field.boundary)
     if outside:
         return True, False
-    in_zone = any(point_in_polygon((x, y), zone.polygon) for zone in field.no_spray_zones)
-    return False, in_zone
+    for index, zone in enumerate(field.no_spray_zones):
+        if zone_boxes is not None:
+            zx0, zy0, zx1, zy1 = zone_boxes[index]
+            if x < zx0 or x > zx1 or y < zy0 or y > zy1:
+                continue
+        if point_in_polygon((x, y), zone.polygon):
+            return False, True
+    return False, False
 
 
 class FlightLogWriter:
@@ -140,6 +174,10 @@ class FlightLogWriter:
         field: FieldDef | None = None,
         append: bool = False,
     ) -> None:
+        self._field: FieldDef | None = None
+        self._classify_boxes: (
+            tuple[tuple[float, float, float, float], list[tuple[float, float, float, float]]] | None
+        ) = None
         self.field = field
         self.mission_id = mission_id
         self._path: Path | None = None
@@ -153,6 +191,9 @@ class FlightLogWriter:
         self._min_battery_pct = 100.0
         self._plant_indices: set[int] = set()
         self._refills = 0
+        self._swaps = 0
+        self._area_field: FieldDef | None = None
+        self._area_ha = 0.0
         self._first_t: float | None = None
         self._last_t: float = 0.0
         self._last_state = MissionState.IDLE.value
@@ -177,6 +218,17 @@ class FlightLogWriter:
         if append and self._path.exists() and self._path.stat().st_size > 0:
             self._load_existing()
 
+    @property
+    def field(self) -> FieldDef | None:
+        return self._field
+
+    @field.setter
+    def field(self, value: FieldDef | None) -> None:
+        # A property (not a plain attribute) so reassigning the field, as the
+        # mission does for caller-supplied logs, refreshes the cached boxes.
+        self._field = value
+        self._classify_boxes = _boxes_for(value)
+
     def _load_existing(self) -> None:
         """Replay an existing JSONL so append-mode totals stay correct."""
         assert self._path is not None
@@ -193,6 +245,7 @@ class FlightLogWriter:
         self._min_battery_pct = 100.0
         self._plant_indices = set()
         self._refills = 0
+        self._swaps = 0
         self._first_t = None
         self._last_t = 0.0
         self._last_state = MissionState.IDLE.value
@@ -205,7 +258,7 @@ class FlightLogWriter:
             outside = rec.get("outside_field")
             in_zone = rec.get("in_no_spray_zone")
             if outside is None or in_zone is None:
-                outside, in_zone = _classify(x, y, self.field)
+                outside, in_zone = _classify(x, y, self.field, self._classify_boxes)
             else:
                 outside, in_zone = bool(outside), bool(in_zone)
             if self._last_pos is not None:
@@ -227,8 +280,12 @@ class FlightLogWriter:
             event = rec.get("event")
             if isinstance(event, str) and event.startswith("refill_complete"):
                 self._refills += 1
+            if isinstance(event, str) and event.startswith("battery_swap"):
+                self._swaps += 1
             if rec.get("refills") is not None:
                 self._refills = max(self._refills, int(rec["refills"]))
+            if rec.get("battery_swaps") is not None:
+                self._swaps = max(self._swaps, int(rec["battery_swaps"]))
             if self._first_t is None:
                 self._first_t = t
             self._last_t = t
@@ -272,7 +329,7 @@ class FlightLogWriter:
         if not all(math.isfinite(float(v)) for v in (t, x, y, z)):
             raise ValueError("flight log coordinates/time must be finite")
         litres = max(0.0, float(litres_l))
-        outside, in_zone = _classify(float(x), float(y), self.field)
+        outside, in_zone = _classify(float(x), float(y), self.field, self._classify_boxes)
 
         if self._last_pos is not None:
             self._distance_m += math.hypot(float(x) - self._last_pos[0], float(y) - self._last_pos[1])
@@ -292,6 +349,8 @@ class FlightLogWriter:
             self._plant_indices.add(int(plant_index))
         if event is not None and event.startswith("refill_complete"):
             self._refills += 1
+        if event is not None and event.startswith("battery_swap"):
+            self._swaps += 1
         if refills is not None:
             self._refills = max(self._refills, int(refills))
 
@@ -336,8 +395,8 @@ class FlightLogWriter:
 
         self._records.append(record)
         self._last_record = record
-        line = json.dumps(record, sort_keys=True, separators=(",", ":"))
         if self._file is not None:
+            line = json.dumps(record, sort_keys=True, separators=(",", ":"))
             self._file.write(line + "\n")
             self._file.flush()
         return record
@@ -394,13 +453,18 @@ class FlightLogWriter:
         duration = 0.0
         if self._first_t is not None:
             duration = max(0.0, self._last_t - self._first_t) / 60.0
+        # The field area never changes mid-log; cache it (totals() runs per tick).
+        if self.field is not self._area_field:
+            self._area_field = self.field
+            self._area_ha = field_area_ha(self.field)
         return FlightLogTotals(
-            area_ha=field_area_ha(self.field),
+            area_ha=self._area_ha,
             litres_l=round(self._litres_total, 6),
             duration_min=round(duration, 6),
             distance_m=round(self._distance_m, 6),
             plants_treated=len(self._plant_indices),
             refills=self._refills,
+            battery_swaps=self._swaps,
             min_battery_pct=round(self._min_battery_pct, 6),
             final_state=self._last_state,
         )
@@ -612,7 +676,11 @@ class FlightLogReader:
             return None
         return (float(rec.get("x", 0.0)), float(rec.get("y", 0.0)), float(rec.get("z", 0.0)))
 
-    def totals(self, field: FieldDef | None = None) -> FlightLogTotals:
+    def totals(
+        self,
+        field: FieldDef | None = None,
+        swath_m: float = DEFAULT_SWATH_M,
+    ) -> FlightLogTotals:
         litres = 0.0
         outside = 0.0
         zone = 0.0
@@ -620,6 +688,7 @@ class FlightLogReader:
         min_battery = 100.0
         plants: set[int] = set()
         refills = 0
+        swaps = 0
         last_state = MissionState.IDLE.value
         last_t: float | None = None
         first_t: float | None = None
@@ -643,14 +712,23 @@ class FlightLogReader:
             name = rec.get("event")
             if isinstance(name, str) and name.startswith("refill_complete"):
                 refills += 1
+            if isinstance(name, str) and name.startswith("battery_swap"):
+                swaps += 1
             if rec.get("refills") is not None:
                 refills = max(refills, int(rec["refills"]))
+            if rec.get("battery_swaps") is not None:
+                swaps = max(swaps, int(rec["battery_swaps"]))
             last_state = str(rec.get("state") or last_state)
             t = _f(rec.get("t"))
             if first_t is None:
                 first_t = t
             last_t = t
         duration = 0.0 if first_t is None or last_t is None else max(0.0, last_t - first_t) / 60.0
+        coverage_pct = 0.0
+        if field is not None:
+            coverage_pct = round(
+                coverage_from_records(self.records, field, swath_m).coverage_pct, 2
+            )
         return FlightLogTotals(
             area_ha=field_area_ha(field),
             litres_l=round(litres, 6),
@@ -658,6 +736,8 @@ class FlightLogReader:
             distance_m=round(distance, 6),
             plants_treated=len(plants),
             refills=refills,
+            battery_swaps=swaps,
+            coverage_pct=coverage_pct,
             min_battery_pct=round(min_battery, 6),
             final_state=last_state,
         )

@@ -41,12 +41,28 @@ def _sprayable_cells(field, cell: float = CELL) -> set[tuple[int, int]]:
     return cells
 
 
+def _point_segment_distance(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float:
+    dx, dy = bx - ax, by - ay
+    length_sq = dx * dx + dy * dy
+    if length_sq <= 1e-18:
+        return math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / length_sq))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
 def _sprayed_cells(
     plan,
     field,
     cell: float = CELL,
     sprayable: set[tuple[int, int]] | None = None,
 ) -> set[tuple[int, int]]:
+    """Cells within half a swath of the flown spray segments.
+
+    The planner emits row endpoints; the drone flies the straight lines between
+    consecutive spray waypoints, so coverage is measured against those segments
+    (an isolated spray waypoint counts as a zero-length segment).  This matches
+    how the mission and the shared coverage grid measure flight coverage.
+    """
     xs = [p[0] for p in field.boundary]
     ys = [p[1] for p in field.boundary]
     minx, miny = min(xs), min(ys)
@@ -56,20 +72,26 @@ def _sprayed_cells(
     ny = max(iy for _, iy in sprayable) + 1
     radius = plan.swath_m / 2.0
     sprayed: set[tuple[int, int]] = set()
-    for wp in plan.waypoints:
-        if not wp.spray:
-            continue
-        ix0 = max(0, int((wp.x - radius - minx) / cell))
-        ix1 = min(nx, int((wp.x + radius - minx) / cell) + 1)
-        iy0 = max(0, int((wp.y - radius - miny) / cell))
-        iy1 = min(ny, int((wp.y + radius - miny) / cell) + 1)
+    spray_wps = [wp for wp in plan.waypoints if wp.spray]
+    segments: list[tuple[float, float, float, float]] = []
+    for index, wp in enumerate(spray_wps):
+        nxt = spray_wps[index + 1] if index + 1 < len(spray_wps) else None
+        if nxt is not None and nxt.leg_id == wp.leg_id + 1:
+            segments.append((wp.x, wp.y, nxt.x, nxt.y))
+        else:
+            segments.append((wp.x, wp.y, wp.x, wp.y))
+    for ax, ay, bx, by in segments:
+        ix0 = max(0, int((min(ax, bx) - radius - minx) / cell))
+        ix1 = min(nx, int((max(ax, bx) + radius - minx) / cell) + 1)
+        iy0 = max(0, int((min(ay, by) - radius - miny) / cell))
+        iy1 = min(ny, int((max(ay, by) + radius - miny) / cell) + 1)
         for ix in range(ix0, ix1):
             for iy in range(iy0, iy1):
                 if (ix, iy) not in sprayable:
                     continue
                 x = minx + (ix + 0.5) * cell
                 y = miny + (iy + 0.5) * cell
-                if math.hypot(x - wp.x, y - wp.y) <= radius + 1e-9:
+                if _point_segment_distance(x, y, ax, ay, bx, by) <= radius + 1e-9:
                     sprayed.add((ix, iy))
     return sprayed
 

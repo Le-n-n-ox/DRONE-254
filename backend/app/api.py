@@ -35,8 +35,8 @@ from .autonomy import ai_advisor, field_model, planner
 from .autonomy.flight_log import FlightLogReader
 from .autonomy.mission import Mission, MissionState, MissionStatus
 from .autonomy.models import FieldDef, MissionPlan
-from .autonomy.runner import MissionRunner, default_mission_log
-from .security import ALLOWED_API_ORIGINS
+from .autonomy.runner import MissionRunner, config_tank_capacity_l, default_mission_log
+from .security import allowed_origins
 
 router = APIRouter(tags=["mission"])
 
@@ -175,6 +175,7 @@ def _build_plan(payload: PlanIn) -> MissionPlan:
             swath_m=payload.swath_m,
             speed_mps=payload.speed_mps,
             skip_zones=payload.skip_zones or None,
+            tank_capacity_l=config_tank_capacity_l(),
         )
     return plan
 
@@ -329,7 +330,7 @@ def export_mission(
 @router.websocket("/ws/telemetry")
 async def telemetry_ws(ws: WebSocket) -> None:
     origin = ws.headers.get("origin")
-    if origin and origin != "null" and origin not in ALLOWED_API_ORIGINS:
+    if origin and origin != "null" and origin not in allowed_origins():
         await ws.accept()
         await ws.close(code=1008, reason="origin not allowed")
         return
