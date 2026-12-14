@@ -228,7 +228,8 @@ def test_survey_has_no_spray_legs() -> None:
 # ---------------------------------------------------------------------------
 # Property test: random rectangular fields still get >= 98% coverage
 # ---------------------------------------------------------------------------
-from hypothesis import given, settings, strategies as st  # noqa: E402
+from hypothesis import given, settings  # noqa: E402
+from hypothesis import strategies as st
 
 from app.autonomy.models import FieldDef  # noqa: E402
 
